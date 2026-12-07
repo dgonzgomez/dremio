@@ -48,6 +48,10 @@ class Store {
   bool get dataSaver => _prefs.getBool('dataSaver') ?? false;
   set dataSaver(bool value) => _prefs.setBool('dataSaver', value);
 
+  /// Lifts speech over loud music and effects during playback. Off unless chosen.
+  bool get dialogueBoost => _prefs.getBool('dialogueBoost') ?? false;
+  set dialogueBoost(bool value) => _prefs.setBool('dialogueBoost', value);
+
   bool get hasSource => _sources.isNotEmpty;
   bool connected(String id) => _sources.containsKey(id);
   String sourceLink(String id) => _sources[id] ?? '';

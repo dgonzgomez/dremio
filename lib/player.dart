@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'dialogue_boost.dart';
 import 'fullscreen.dart';
 
 import 'main.dart';
@@ -15,10 +16,12 @@ import 'net.dart';
 import 'remote_navigation.dart';
 import 'playback_watchdog.dart';
 import 'skip_segments.dart';
+import 'source_picker.dart';
 import 'store.dart';
 import 'streams.dart';
 import 'theme.dart';
 import 'timeline.dart';
+import 'volume_card.dart';
 import 'widgets.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -38,6 +41,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   late Player player;
   late VideoController controller;
   late Future<void> configured;
+  /// mpv's own audio settings, put back when Dialogue boost is turned off.
+  final audioDefaults = <String, String>{};
   final store = Store.instance;
   final focus = FocusNode(debugLabel: 'Video'),
       controls = FocusNode(debugLabel: 'Play/pause');
@@ -77,6 +82,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   final subs = <StreamSubscription>[];
   List<StreamChoice> choices = [];
   int index = 0, attempt = 0, resumeMs = 0, lastSaved = 0;
+  /// Sources tried in a row without one playing; automatic fallback stops after [maxFallbacks].
+  int fallbacks = 0;
+  static const maxFallbacks = 8;
+  bool showSources = false, showVolume = false;
+  final muteRow = FocusNode(debugLabel: 'Mute row'), boostRow = FocusNode(debugLabel: 'Dialogue boost row');
+  final loadingSourcesFocus = FocusNode(debugLabel: 'Choose source');
+  final errorFocus = FocusNode(debugLabel: 'Error back');
   bool completed = false;
   bool ready = false,
       hadPlayed = false,
@@ -245,7 +257,27 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
         await native.setProperty('cache-pause-initial', 'yes');
         await native.setProperty('cache-pause-wait', '3');
       }
+      for (final key in dialogueBoostOn.keys) {
+        audioDefaults[key] = await native.getProperty(key);
+      }
+      if (store.dialogueBoost) await _applyDialogueBoost(reload: false);
     }
+  }
+
+  /// Switches Dialogue boost to match the setting. Mid-playback the audio track restarts so the new
+  /// downmix and decoder settings take effect (a brief gap, no seek).
+  Future<void> _applyDialogueBoost({bool reload = true}) async {
+    final native = player.platform;
+    if (native is! NativePlayer || audioDefaults.isEmpty) return;
+    final on = store.dialogueBoost;
+    for (final MapEntry(:key, :value) in dialogueBoostOn.entries) {
+      await native.setProperty(key, on ? value : audioDefaults[key] ?? '');
+    }
+    if (!reload) return;
+    final aid = await native.getProperty('aid');
+    if (aid.isEmpty || aid == 'no') return;
+    await native.setProperty('aid', 'no');
+    await native.setProperty('aid', aid);
   }
 
   /// Swaps in a fresh player on the copy-back video path and restarts the current source where it was.
@@ -294,6 +326,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       if (closed || current != attempt) return;
       choices = found;
       index = 0;
+      fallbacks = 0;
       if (found.isEmpty) {
         if (type == 'movie') {
           store.setInt('nostreams:$video', store.now());
@@ -333,6 +366,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       scrubTarget = null;
     });
     watchdog.reset(playbackClock.elapsed);
+    // While a source starts, the remote can reach "Choose source" right away.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !ready && !showSources && loadingSourcesFocus.context != null && (focus.hasPrimaryFocus || errorFocus.hasFocus)) {
+        loadingSourcesFocus.requestFocus();
+      }
+    });
     try {
       await configured;
       if (closed || current != attempt) return;
@@ -355,6 +394,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   void _next() {
     if (closed) return;
     ready = false;
+    if (++fallbacks >= maxFallbacks) {
+      _fail('Couldn’t play this title.');
+      return;
+    }
     index++;
     _start();
   }
@@ -363,6 +406,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     if (hadPlayed) return;
     hadPlayed = true;
     ready = true;
+    if (loadingSourcesFocus.hasFocus) focus.requestFocus();
     store.recordPlayback(widget.meta, video);
     if (duration.inMilliseconds > 0) _resume();
     setState(() {});
@@ -542,6 +586,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       ready = false;
       error = message;
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !showSources && errorFocus.context != null) errorFocus.requestFocus();
+    });
   }
 
   void _savePosition({bool notify = false}) {
@@ -560,7 +607,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     if (!hud) setState(() => hud = true);
     hideTimer?.cancel();
     hideTimer = Timer(const Duration(seconds: 10), () {
-      if (mounted && ready && scrubTarget == null) _hideHud();
+      if (mounted && ready && scrubTarget == null && !showVolume) _hideHud();
     });
   }
 
@@ -575,6 +622,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   void _toggle() {
     if (!ready) return;
+    if (showVolume) return _closeVolume();
     if (scrubTarget != null) return _commitScrub();
     player.playOrPause();
     _poke();
@@ -747,18 +795,71 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   void _sources() {
     if (choices.isEmpty) return;
-    _pick<int>(
-      'Sources',
-      List.generate(choices.length, (i) => i),
-      index,
-      (i) => choices[i].label,
-      (i) {
-        if (i == index) return;
-        _savePosition();
-        index = i;
-        _start();
-      },
-    );
+    hideTimer?.cancel();
+    setState(() => showSources = true);
+  }
+
+  void _closeSources() {
+    if (!showSources) return;
+    setState(() => showSources = false);
+    if (ready) {
+      _focusHud(sourcesFocus);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        (loadingSourcesFocus.context != null ? loadingSourcesFocus : focus).requestFocus();
+      });
+    }
+  }
+
+  /// Switches to the chosen source where playback was; choosing the one already playing just closes.
+  void _pickSource(int i) {
+    final same = i == index && ready && error == null;
+    setState(() => showSources = false);
+    if (same) {
+      _focusHud(controls);
+      return;
+    }
+    _savePosition();
+    index = i;
+    fallbacks = 0;
+    focus.requestFocus();
+    _start();
+  }
+
+  /// The volume card above the volume button: mute and Dialogue boost.
+  void _openVolume() {
+    hideTimer?.cancel();
+    setState(() => showVolume = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && muteRow.context != null) muteRow.requestFocus();
+    });
+  }
+
+  void _closeVolume() {
+    if (!showVolume) return;
+    setState(() => showVolume = false);
+    _focusHud(muteFocus);
+  }
+
+  void _toggleDialogueBoost() {
+    setState(() => store.dialogueBoost = !store.dialogueBoost);
+    _applyDialogueBoost();
+  }
+
+  /// Up/Down move between the card's rows (Down from the bottom one returns to the button); the player's
+  /// own control navigation never sees these arrows.
+  KeyEventResult _volumeKey(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.arrowUp) {
+      boostRow.requestFocus();
+    } else if (k == LogicalKeyboardKey.arrowDown) {
+      boostRow.hasFocus ? muteRow.requestFocus() : _closeVolume();
+    } else if (k != LogicalKeyboardKey.arrowLeft && k != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
   }
 
   void _setVolume(double v) {
@@ -909,6 +1010,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     // Posters behind the player skipped the quiet saves; redraw them once, after the tree is unlocked.
     scheduleMicrotask(() => store.playbackChanges.value++);
     hideTimer?.cancel();
+    loadingSourcesFocus.dispose();
+    muteRow.dispose();
+    boostRow.dispose();
+    errorFocus.dispose();
     stallTimer?.cancel();
     scrubTimer?.cancel();
     decoderTimer?.cancel();
@@ -942,15 +1047,21 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   @override
   Widget build(BuildContext context) {
-    final showHud = ready && hud;
+    final showHud = ready && hud && !showSources;
     return PopScope(
       // On the remote, Back first cancels a scrub, then dismisses Skip Intro/Next Episode, then the overlay.
-      canPop: desktop
+      canPop: showSources || showVolume
+          ? false
+          : desktop
           ? !inControls && scrubTarget == null
           : !showHud && scrubTarget == null && !onOverlay,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (scrubTarget != null) {
+        if (showSources) {
+          _closeSources();
+        } else if (showVolume) {
+          _closeVolume();
+        } else if (scrubTarget != null) {
           _cancelScrub();
         } else if (desktop) {
           focus.requestFocus();
@@ -1006,7 +1117,22 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                         ),
                       ),
                     ),
-                    if (ready) _overlays(showHud),
+                    if (ready && !showSources) _overlays(showHud),
+                    if (showHud && showVolume) Positioned(right: 48, bottom: 112, child: _volumeCard()),
+                    if (showSources)
+                      Positioned.fill(
+                        child: SourcePanel(
+                          choices: choices,
+                          current: index,
+                          status: error != null
+                              ? 'Failed'
+                              : ready
+                              ? 'Playing'
+                              : 'Starting',
+                          onPick: _pickSource,
+                          onClose: _closeSources,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1039,16 +1165,35 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
           Text(subtitle, textAlign: TextAlign.center, style: text(15, color: muted)),
         ],
         const SizedBox(height: 28),
-        if (error == null)
-          const Swirl()
-        else ...[
+        if (error == null) ...[
+          const Swirl(),
+          if (choices.length > 1 && index < choices.length) ...[
+            const SizedBox(height: 18),
+            Text(
+              'Trying ${[choices[index].quality, choices[index].info.summary, if (choices[index].sizeGb != null) sizeText(choices[index].sizeGb!)].where((s) => s.isNotEmpty).join('  ·  ')}',
+              style: text(13, color: muted),
+            ),
+            const SizedBox(height: 16),
+            Pill(icon: Icons.layers_outlined, label: 'Choose source', focusNode: loadingSourcesFocus, height: 42, onTap: _sources),
+          ],
+        ] else ...[
           Text(error!, style: text(15, color: green)),
           const SizedBox(height: 22),
-          Pill(
-            icon: Icons.arrow_back_rounded,
-            label: 'Back',
-            autofocus: true,
-            onTap: _exit,
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Pill(
+                icon: Icons.arrow_back_rounded,
+                label: 'Back',
+                focusNode: errorFocus,
+                autofocus: true,
+                onTap: _exit,
+              ),
+              if (choices.isNotEmpty) ...[
+                const SizedBox(width: 12),
+                Pill(icon: Icons.layers_outlined, label: 'Choose source', focusNode: loadingSourcesFocus, onTap: _sources),
+              ],
+            ],
           ),
         ],
       ],
@@ -1177,6 +1322,16 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       ),
     );
   }
+
+  Widget _volumeCard() => VolumeCard(
+    boost: store.dialogueBoost,
+    muted: volume == 0,
+    boostFocus: boostRow,
+    muteFocus: muteRow,
+    onBoost: _toggleDialogueBoost,
+    onMute: _mute,
+    onKey: _volumeKey,
+  );
 
   Widget _hud() {
     return Stack(
@@ -1351,16 +1506,33 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                           ),
                         ],
                         const Spacer(),
-                        Pill(
-                          icon: volume == 0
-                              ? Icons.volume_off_rounded
-                              : volume < 50
-                              ? Icons.volume_down_rounded
-                              : Icons.volume_up_rounded,
-                          focusNode: muteFocus,
-                          tooltip: volume == 0 ? 'Unmute  (M)' : 'Mute  (M)',
-                          height: 44,
-                          onTap: _mute,
+                        Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Pill(
+                              icon: volume == 0
+                                  ? Icons.volume_off_rounded
+                                  : volume < 50
+                                  ? Icons.volume_down_rounded
+                                  : Icons.volume_up_rounded,
+                              focusNode: muteFocus,
+                              tooltip: 'Volume',
+                              height: 44,
+                              onTap: () => showVolume ? _closeVolume() : _openVolume(),
+                            ),
+                            if (store.dialogueBoost)
+                              Positioned(
+                                top: 2,
+                                right: 2,
+                                child: IgnorePointer(
+                                  child: Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(color: green, shape: BoxShape.circle, border: Border.all(color: ink, width: 2)),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                         // TV remotes have their own volume buttons, so the slider is desktop-only.
                         if (desktop)
@@ -1457,3 +1629,4 @@ class _CountdownPill extends StatelessWidget {
     },
   );
 }
+

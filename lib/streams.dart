@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'net.dart';
 import 'store.dart';
+import 'stream_info.dart';
 
 class StreamChoice {
   StreamChoice(Map<String, dynamic> stream, String preferred)
@@ -11,8 +12,10 @@ class StreamChoice {
       score = rank(stream, preferred),
       label = streamLabel(stream, streamQuality(stream)),
       headers = _headers(stream),
-      sizeGb = streamSizeGb(stream);
+      sizeGb = streamSizeGb(stream),
+      info = describeStream(stream);
   final String url, quality, label;
+  final StreamInfo info;
   final double? sizeGb;
   final int score;
   final Map<String, String> headers;
@@ -127,6 +130,9 @@ double? streamSizeGb(Map<String, dynamic> s) {
   return m[2]!.startsWith('m') ? value / 1024 : value;
 }
 
+/// How many ranked sources are kept for the picker.
+const maxSources = 20;
+
 /// Data Saver's limit: larger files are only used when nothing smaller plays.
 const dataSaverGb = 7.0;
 
@@ -153,7 +159,8 @@ List<StreamChoice> selectStreams(dynamic streams, String preferred, {bool hdr = 
   }
 
   choices.sort((a, b) => tier(a) != tier(b) ? tier(a).compareTo(tier(b)) : b.score.compareTo(a.score));
-  return choices.take(8).toList();
+  // Enough to choose from in the source picker; automatic fallback only tries the first few.
+  return choices.take(maxSources).toList();
 }
 
 class OnlineSubtitle {
