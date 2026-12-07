@@ -96,6 +96,10 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.10
+
+- Checking for updates no longer fails with "Couldn't reach GitHub" when GitHub's hourly limit for your internet connection has been used up: the app falls back to the public release page, which has no limit. If both fail, the message says why.
+
 ### 0.6.9
 
 - Resuming a movie no longer gets stuck buffering. Jumping to your saved spot was mistaken for playback before the video decoder had started, which switched the player to a much slower video mode for the rest of the session. The check now waits for a few seconds of real playback, and resuming opens the file straight at your spot instead of buffering the start first. A seek in the first few seconds no longer triggers it either.

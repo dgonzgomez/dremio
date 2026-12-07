@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -33,6 +34,53 @@ Future<String> currentVersion() async => (await PackageInfo.fromPlatform()).vers
 
 /// The newest published GitHub release, with the download for this platform if it has one.
 Future<Release> latestRelease() async {
+  try {
+    return await _latestFromApi();
+  } catch (_) {
+    // The API allows 60 unauthenticated requests an hour per internet connection, which a shared or
+    // carrier-grade address can use up. The release page has no such limit and tells the same story.
+    return latestFromPage();
+  }
+}
+
+/// The latest release from github.com itself: /releases/latest redirects to its tag, and the asset's
+/// download link redirects only if that file was published.
+Future<Release> latestFromPage({HttpClient? client}) async {
+  final http = client ?? (HttpClient()..connectionTimeout = const Duration(seconds: 10));
+  try {
+    Future<HttpClientResponse> head(Uri uri) async {
+      final request = await http.headUrl(uri);
+      request.followRedirects = false;
+      request.headers.set('User-Agent', userAgent);
+      final response = await request.close().timeout(const Duration(seconds: 15));
+      await response.drain<void>();
+      return response;
+    }
+
+    final latest = await head(Uri.parse('https://github.com/$_repo/releases/latest'));
+    final tag = releaseTag(latest.headers.value('location'));
+    if (tag == null) throw HttpException('No release (HTTP ${latest.statusCode})');
+    final asset = Uri.parse('https://github.com/$_repo/releases/download/$tag/$_assetName');
+    final file = await head(asset);
+    return Release(tag.substring(1), file.isRedirect || file.statusCode == 200 ? asset : null);
+  } finally {
+    if (client == null) http.close(force: true);
+  }
+}
+
+/// "v0.6.9" from a /releases/tag/v0.6.9 redirect.
+String? releaseTag(String? location) => RegExp(r'/releases/tag/(v\d[\w.+-]*)$').firstMatch(location ?? '')?.group(1);
+
+/// A few words on why reaching GitHub failed, for the update status line.
+String connectionProblem(Object error) => switch (error) {
+  TimeoutException() => 'it took too long',
+  HandshakeException() => 'secure connection failed',
+  SocketException() => 'no connection',
+  HttpException(:final message) => message,
+  _ => error.runtimeType.toString(),
+};
+
+Future<Release> _latestFromApi() async {
   final release = await getJson('https://api.github.com/repos/$_repo/releases/latest');
   if (release is! Map) throw const FormatException('Unexpected release');
   final version = '${release['tag_name'] ?? ''}'.replaceFirst(RegExp('^v'), '');
