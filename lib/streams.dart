@@ -88,7 +88,7 @@ class Source {
 
   bool accepts(String link) {
     final uri = Uri.tryParse(link.trim());
-    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && (host == null || uri.host.toLowerCase() == host) && uri.path.endsWith('/manifest.json') && !uri.hasQuery;
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty && !uri.hasFragment && (host == null || uri.host.toLowerCase() == host) && uri.path.endsWith('/manifest.json') && !uri.hasQuery;
   }
 }
 
@@ -99,6 +99,51 @@ const sources = [
 ];
 
 Source sourceById(String id) => sources.firstWhere((s) => s.id == id, orElse: () => sources.first);
+
+/// Stremio's install links and ordinary manifest URLs use the same HTTPS endpoint.
+String normalizeAddonLink(String input) {
+  final value = input.trim();
+  final uri = Uri.tryParse(value);
+  return uri?.scheme == 'stremio' ? uri!.replace(scheme: 'https').toString() : value;
+}
+
+/// Known hosts identify Debridio/Torrentio; self-hosted Comet identifies itself in its manifest.
+Source? identifyAddon(String input, {Map? manifest}) {
+  final link = normalizeAddonLink(input);
+  for (final source in sources.where((s) => s.host != null)) {
+    if (source.accepts(link)) return source;
+  }
+  final comet = sourceById('comet');
+  if (!comet.accepts(link) || manifest == null) return null;
+  final identity = '${manifest['id'] ?? ''} ${manifest['name'] ?? ''}'.toLowerCase();
+  return RegExp(r'(^|[.\s/_-])comet($|[.\s/_-])').hasMatch(identity) ? comet : null;
+}
+
+bool streamManifest(Map manifest) {
+  final resources = manifest['resources'];
+  return resources is List && resources.any((r) => r == 'stream' || r is Map && r['name'] == 'stream');
+}
+
+class AddonError implements Exception {
+  const AddonError(this.message);
+  final String message;
+}
+
+Future<({Source source, String link})> inspectAddon(String input) async {
+  final link = normalizeAddonLink(input);
+  if (!sourceById('comet').accepts(link)) {
+    throw const AddonError('Paste a Torrentio, Comet, or Debridio manifest link.');
+  }
+  final manifest = await getJson(link);
+  if (manifest is! Map || !streamManifest(manifest)) {
+    throw const AddonError('This add-on doesn’t provide streams.');
+  }
+  final source = identifyAddon(link, manifest: manifest);
+  if (source == null) {
+    throw const AddonError('This add-on isn’t supported yet. Use Torrentio, Comet, or Debridio.');
+  }
+  return (source: source, link: link);
+}
 
 Future<List<StreamChoice>> resolveStreams(String type, String video) async {
   final order = Store.instance.sourceOrder();
@@ -219,9 +264,6 @@ Future<String> preflight(StreamChoice choice) async {
 }
 
 Future<void> checkManifest(Source source, String link) async {
-  final manifest = await getJson(link);
-  if (manifest is! Map || !manifest.containsKey('resources')) throw const HttpException('Not an add-on');
-  if (source.host == null && !'${manifest['id']} ${manifest['name']}'.toLowerCase().contains(source.id)) {
-    throw HttpException('Not a ${source.name} add-on');
-  }
+  final found = await inspectAddon(link);
+  if (found.source.id != source.id) throw AddonError('That isn’t a ${source.name} add-on.');
 }

@@ -96,6 +96,14 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.9
+
+- Resuming a movie no longer gets stuck buffering. Jumping to your saved spot was mistaken for playback before the video decoder had started, which switched the player to a much slower video mode for the rest of the session. The check now waits for a few seconds of real playback, and resuming opens the file straight at your spot instead of buffering the start first. A seek in the first few seconds no longer triggers it either.
+- New Settings: an overview of tiles that each show their current state (add-ons, quality, updates and more). Picking one opens its options as cards beside a category list; Back returns to the overview.
+- Add-ons are cards with Make default, Replace link and Remove. One Add button takes any Torrentio, Comet or Debridio link (including stremio:// install links) and works out which it is.
+- New Player settings: turn off the Skip Intro button or autoplaying the next episode.
+- Storage & data shows how much space artwork takes, with a button to clear it.
+
 ### 0.6.8
 
 - Seeking far ahead no longer leaves the video stuck loading. Brief network and decoder hiccups after a seek were being treated as a broken source, so the player dropped a working stream; it now only switches sources while one is still starting, and a long seek gets the same time to buffer as starting a title.

@@ -94,17 +94,19 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   bool completed = false;
   bool ready = false,
       hadPlayed = false,
+      // Frames have actually played (see [SteadyPlayback]); hadPlayed only means the file started opening.
+      confirmed = false,
       closed = false,
       hud = true,
       fullscreen = false,
-      seekedToResume = false,
       enteredFullscreen = false,
       buffering = false,
       progressFocused = false;
   String? error;
-  Timer? hideTimer, stallTimer, scrubTimer, decoderTimer;
+  Timer? hideTimer, stallTimer, scrubTimer;
   final playbackClock = Stopwatch()..start();
   final watchdog = PlaybackWatchdog();
+  final steady = SteadyPlayback();
   Duration position = Duration.zero, duration = Duration.zero;
 
   /// The HUD listens to this instead of rebuilding the whole page on every frame's position update.
@@ -157,6 +159,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       if (closed || error != null || choices.isEmpty || index >= choices.length) {
         return;
       }
+      if (!confirmed && hadPlayed && steady.sample(position, const Duration(seconds: 2), playing: playing, buffering: buffering)) {
+        _onConfirmed();
+      }
       if (watchdog.stalled(
         playbackClock.elapsed,
         position,
@@ -194,7 +199,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       player.stream.playing.listen((p) {
         if (closed) return;
         setState(() => playing = p);
-        if (showNext) p ? countdown.forward() : countdown.stop();
+        if (showNext && store.autoplayNext) p ? countdown.forward() : countdown.stop();
         if (p) _onPlaying();
         if (!p && ready) _savePosition();
         _poke();
@@ -208,14 +213,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       }),
       player.stream.duration.listen((d) {
         duration = d;
-        if (hadPlayed && !seekedToResume && d.inMilliseconds > 0) _resume();
         if (ready && mounted) setState(() {});
       }),
       // media_kit reports passing mpv complaints here too (a network hiccup, a decoder resyncing after a
       // seek). They only mean "try another source" while this one is still starting; once it has played,
       // a real failure shows up as an early end of file or a stall, which are handled elsewhere.
       player.stream.error.listen((_) {
-        if (closed || hadPlayed) return;
+        if (closed || confirmed) return;
         _next();
       }),
       player.stream.completed.listen((done) {
@@ -231,7 +235,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
         completed = true;
         store.saveProgress(video, 0, 0);
         if (type == 'movie') store.setString('lb:finished', video);
-        upNext != null ? _playNext() : _exit();
+        upNext != null && store.autoplayNext ? _playNext() : _exit();
       }),
       player.stream.buffering.listen((b) {
         if (!closed && mounted && b != buffering) setState(() => buffering = b);
@@ -299,28 +303,23 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     _start();
   }
 
-  /// If the hardware decoder rejected this file, direct output shows nothing; fall back once it's had time to start.
-  void _watchDecoder(int current) {
-    decoderTimer?.cancel();
+  /// If the hardware decoder rejected this file, direct output shows nothing; fall back to the copy-back path.
+  /// Only asked once frames are really playing: right after opening, resuming or seeking, the decoder may not
+  /// exist yet, and mistaking that for a rejection would switch the whole session to the slow path.
+  Future<void> _checkDecoder(int current) async {
     if (!directVideo) return;
-    final from = position;
-    decoderTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
-      if (closed || current != attempt) return timer.cancel();
-      if (position - from < const Duration(seconds: 3)) return;
-      timer.cancel();
-      final native = player.platform;
-      if (native is! NativePlayer) return;
-      final hasVideo = player.state.tracks.video.any((t) => t.id != 'auto' && t.id != 'no');
-      if (!hasVideo) return;
-      var hw = '';
-      try {
-        hw = await native.getProperty('hwdec-current');
-      } catch (_) {}
-      if (closed || current != attempt || !directVideo) return;
-      if (hw.isNotEmpty && hw != 'no') return;
-      compatVideo = true;
-      _rebuildPlayer();
-    });
+    final native = player.platform;
+    if (native is! NativePlayer) return;
+    final hasVideo = player.state.tracks.video.any((t) => t.id != 'auto' && t.id != 'no');
+    if (!hasVideo) return;
+    var hw = '';
+    try {
+      hw = await native.getProperty('hwdec-current');
+    } catch (_) {}
+    if (closed || current != attempt || !directVideo) return;
+    if (hw.isNotEmpty && hw != 'no') return;
+    compatVideo = true;
+    _rebuildPlayer();
   }
 
   Future<void> _resolve() async {
@@ -356,11 +355,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     }
     final current = ++attempt;
     final choice = choices[index];
-    decoderTimer?.cancel();
     setState(() {
       ready = false;
       hadPlayed = false;
-      seekedToResume = false;
+      confirmed = false;
       completed = false;
       position = Duration.zero;
       duration = Duration.zero;
@@ -369,7 +367,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       error = null;
       scrubTarget = null;
     });
-    watchdog.reset(playbackClock.elapsed);
+    final resumeAt = resumeMs > 1000 ? Duration(milliseconds: resumeMs) : null;
+    watchdog.reset(playbackClock.elapsed, position: resumeAt ?? Duration.zero);
+    steady.reset();
     // While a source starts, the remote can reach "Choose source" right away.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !ready && !showSources && loadingSourcesFocus.context != null && (focus.hasPrimaryFocus || errorFocus.hasFocus)) {
@@ -387,6 +387,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
         Media(
           address,
           httpHeaders: {'User-Agent': userAgent, ...choice.headers},
+          // mpv opens straight at the saved spot: one request there, instead of buffering the opening
+          // minutes and then seeking away from them.
+          start: resumeAt,
         ),
         play: true,
       );
@@ -410,15 +413,18 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     if (hadPlayed) return;
     hadPlayed = true;
     ready = true;
-    fallbacks = 0;
     if (loadingSourcesFocus.hasFocus) focus.requestFocus();
     store.recordPlayback(widget.meta, video);
-    if (duration.inMilliseconds > 0) _resume();
     setState(() {});
     _poke();
     _addOnlineSubtitles(attempt);
     _loadSegments(attempt);
-    _watchDecoder(attempt);
+  }
+
+  void _onConfirmed() {
+    confirmed = true;
+    fallbacks = 0;
+    _checkDecoder(attempt);
   }
 
   /// Fills in subtitles when the source has no English track (common with 4K remuxes); they're listed, not switched on.
@@ -489,7 +495,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     Segment? skip;
     var next = false;
     if (ready && scrubTarget == null && length > Duration.zero) {
-      for (final s in segments) {
+      for (final s in store.skipIntroButton ? segments : const <Segment>[]) {
         if (s.kind != SegmentKind.credits &&
             !dismissed.contains(s) &&
             s.contains(t, length) &&
@@ -509,7 +515,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       skipping = skip;
       showNext = next;
     });
-    if (next && !countdown.isAnimating && countdown.value == 0 && playing) {
+    if (next && store.autoplayNext && !countdown.isAnimating && countdown.value == 0 && playing) {
       countdown.forward(from: 0);
     } else if (!next) {
       countdown
@@ -547,7 +553,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final next = upNext;
     if (closed || next == null) return;
     if (!completed) store.saveProgress(video, 0, 0);
-    decoderTimer?.cancel();
     scrubTimer?.cancel();
     countdown
       ..stop()
@@ -560,6 +565,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       index = 0;
       ready = false;
       hadPlayed = false;
+      confirmed = false;
       completed = false;
       segments = [];
       dismissed.clear();
@@ -575,12 +581,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     player.stop();
     _findNext();
     _resolve();
-  }
-
-  void _resume() {
-    seekedToResume = true;
-    watchdog.seeking(playbackClock.elapsed, Duration(milliseconds: resumeMs));
-    if (resumeMs > 1000) player.seek(Duration(milliseconds: resumeMs));
   }
 
   void _fail(String message) {
@@ -1009,7 +1009,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     stallTimer?.cancel();
     scrubTimer?.cancel();
     previewTimer?.cancel();
-    decoderTimer?.cancel();
     countdown.dispose();
     for (final s in subs) {
       s.cancel();

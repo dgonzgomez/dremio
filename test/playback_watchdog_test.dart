@@ -113,4 +113,25 @@ void main() {
     expect(watch.stalled(const Duration(seconds: 80), const Duration(minutes: 79, seconds: 57), playing: true, started: true), isFalse);
     expect(watch.stalled(const Duration(seconds: 111), const Duration(minutes: 79, seconds: 57), playing: true, started: true), isTrue);
   });
+
+  test('a resume or seek jump is not mistaken for frames playing', () {
+    const tick = Duration(seconds: 2);
+    final steady = SteadyPlayback();
+    bool at(int seconds, {bool playing = true, bool buffering = false}) =>
+        steady.sample(Duration(seconds: seconds), tick, playing: playing, buffering: buffering);
+    // Opens at 0, then lands at the saved spot an hour in and buffers there.
+    expect(at(0), isFalse);
+    expect(at(3600, buffering: true), isFalse);
+    expect(at(3600, buffering: true), isFalse);
+    // Two ticks of normal-speed playback confirm it.
+    expect(at(3602), isFalse);
+    expect(at(3604), isTrue);
+    // A seek breaks the streak again.
+    steady.reset();
+    expect(at(10), isFalse);
+    expect(at(12), isFalse);
+    expect(at(600), isFalse);
+    expect(at(602), isFalse);
+    expect(at(604, playing: false), isFalse);
+  });
 }

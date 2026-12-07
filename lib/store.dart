@@ -52,6 +52,14 @@ class Store {
   bool get dialogueBoost => _prefs.getBool('dialogueBoost') ?? false;
   set dialogueBoost(bool value) => _prefs.setBool('dialogueBoost', value);
 
+  /// Show Skip Intro / Skip Recap during an intro or recap.
+  bool get skipIntroButton => _prefs.getBool('skipIntroButton') ?? true;
+  set skipIntroButton(bool value) => _prefs.setBool('skipIntroButton', value);
+
+  /// Count down and start the next episode when the credits roll.
+  bool get autoplayNext => _prefs.getBool('autoplayNext') ?? true;
+  set autoplayNext(bool value) => _prefs.setBool('autoplayNext', value);
+
   bool get hasSource => _sources.isNotEmpty;
   bool connected(String id) => _sources.containsKey(id);
   String sourceLink(String id) => _sources[id] ?? '';
