@@ -96,6 +96,13 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.8
+
+- Seeking far ahead no longer leaves the video stuck loading. Brief network and decoder hiccups after a seek were being treated as a broken source, so the player dropped a working stream; it now only switches sources while one is still starting, and a long seek gets the same time to buffer as starting a title.
+- Better seek preview: scrubbing pauses the video, and when you rest on a spot the picture jumps there so you see the real frame. Select (or a short wait) resumes from there, Back returns to where you were. The time bubble is now a small label, with the chapter in green.
+- A cleaner, smaller player in the style of the big streaming apps: just the title at the top, and a slim timeline over one row of quiet buttons (play, Audio & Subtitles, Sources, Next Episode, volume) that only light up when focused. Everything in the player is roughly a third smaller.
+- Audio & Subtitles are now one side panel with both lists side by side instead of two pop-ups. Left/Right switches list, and picking a track keeps the panel open.
+
 ### 0.6.7
 
 - New source picker: a panel over the paused video lists up to 20 sources, best match first, each showing its quality, what the file is (e.g. WEB-DL · H.264 · Atmos 5.1), whether it starts instantly, its size, seeders, languages and where it came from. Quality chips filter the list, and switching keeps your place. "Choose source" is also on the loading screen while a source starts, and on the error screen when one fails. Automatic fallback still gives up after 8 tries.

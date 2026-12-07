@@ -15,6 +15,7 @@ import 'main.dart';
 import 'net.dart';
 import 'remote_navigation.dart';
 import 'playback_watchdog.dart';
+import 'player_controls.dart';
 import 'skip_segments.dart';
 import 'source_picker.dart';
 import 'store.dart';
@@ -49,27 +50,24 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   final backFocus = FocusNode(debugLabel: 'Player back'),
       volumeFocus = FocusNode(debugLabel: 'Volume slider'),
       progressFocus = FocusNode(debugLabel: 'Progress bar');
-  final rewindFocus = FocusNode(),
-      forwardFocus = FocusNode(),
-      audioFocus = FocusNode(),
-      subtitlesFocus = FocusNode(),
-      sourcesFocus = FocusNode(),
-      muteFocus = FocusNode(),
+  final tracksFocus = FocusNode(debugLabel: 'Audio & Subtitles'),
+      sourcesFocus = FocusNode(debugLabel: 'Sources'),
+      nextEpisodeFocus = FocusNode(debugLabel: 'Next episode button'),
+      muteFocus = FocusNode(debugLabel: 'Volume'),
       fullscreenFocus = FocusNode();
   final skipFocus = FocusNode(debugLabel: 'Skip intro'),
       nextFocus = FocusNode(debugLabel: 'Next episode'),
       creditsFocus = FocusNode(debugLabel: 'Watch credits');
+  /// The row under the timeline, left to right; buttons that aren't showing are skipped.
   List<FocusNode> get bottomNodes => [
-    rewindFocus,
     controls,
-    forwardFocus,
-    audioFocus,
-    subtitlesFocus,
+    tracksFocus,
     sourcesFocus,
+    nextEpisodeFocus,
     muteFocus,
     if (desktop) volumeFocus,
     if (desktop) fullscreenFocus,
-  ];
+  ].where((n) => n.context != null).toList();
   List<FocusNode> get overlayNodes => [skipFocus, nextFocus, creditsFocus];
 
   void _focusHud(FocusNode target) {
@@ -85,7 +83,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   /// Sources tried in a row without one playing; automatic fallback stops after [maxFallbacks].
   int fallbacks = 0;
   static const maxFallbacks = 8;
-  bool showSources = false, showVolume = false;
+  bool showSources = false, showVolume = false, showTracks = false;
+  /// Scrubbing pauses and shows the real frame: where it started, whether to play again after, and the last spot shown.
+  Duration? scrubFrom, previewed;
+  bool scrubResume = false;
+  Timer? previewTimer;
   final muteRow = FocusNode(debugLabel: 'Mute row'), boostRow = FocusNode(debugLabel: 'Dialogue boost row');
   final loadingSourcesFocus = FocusNode(debugLabel: 'Choose source');
   final errorFocus = FocusNode(debugLabel: 'Error back');
@@ -209,9 +211,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
         if (hadPlayed && !seekedToResume && d.inMilliseconds > 0) _resume();
         if (ready && mounted) setState(() {});
       }),
+      // media_kit reports passing mpv complaints here too (a network hiccup, a decoder resyncing after a
+      // seek). They only mean "try another source" while this one is still starting; once it has played,
+      // a real failure shows up as an early end of file or a stall, which are handled elsewhere.
       player.stream.error.listen((_) {
-        if (closed) return;
-        _savePosition();
+        if (closed || hadPlayed) return;
         _next();
       }),
       player.stream.completed.listen((done) {
@@ -406,6 +410,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     if (hadPlayed) return;
     hadPlayed = true;
     ready = true;
+    fallbacks = 0;
     if (loadingSourcesFocus.hasFocus) focus.requestFocus();
     store.recordPlayback(widget.meta, video);
     if (duration.inMilliseconds > 0) _resume();
@@ -653,31 +658,60 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     if (target < Duration.zero) target = Duration.zero;
     if (target > duration) target = duration;
     _scrub(target);
-    scrubTimer = Timer(Duration(milliseconds: desktop ? 650 : 900), _commitScrub);
+    scrubTimer = Timer(Duration(milliseconds: desktop ? 1000 : 1500), _commitScrub);
   }
 
+  /// Moves the marker. Playback pauses, and once the marker rests the video itself jumps there (paused) so
+  /// you see the frame you'd land on; Select or a short wait plays from it, Back returns to where you were.
   void _scrub(Duration target) {
     scrubTimer?.cancel();
+    previewTimer?.cancel();
     final starting = scrubTarget == null;
+    if (starting) {
+      scrubFrom = position;
+      scrubResume = playing;
+      previewed = null;
+      if (playing) player.pause();
+    }
     setState(() => scrubTarget = target);
     if (starting) _updateOverlays();
+    previewTimer = Timer(const Duration(milliseconds: 350), () => _preview(target));
     _poke();
   }
 
-  void _commitScrub() {
+  void _preview(Duration target) {
+    if (!mounted || scrubTarget == null) return;
+    previewed = target;
+    watchdog.seeking(playbackClock.elapsed, target);
+    player.seek(target);
+  }
+
+  void _endScrub() {
     scrubTimer?.cancel();
+    previewTimer?.cancel();
+    ramp.reset();
+    scrubFrom = null;
+    previewed = null;
+  }
+
+  void _commitScrub() {
     final target = scrubTarget;
     if (target == null || !mounted) return;
-    ramp.reset();
+    final resume = scrubResume, shown = previewed;
+    _endScrub();
     setState(() => scrubTarget = null);
-    _seekTo(target);
+    if (shown != target) _seekTo(target);
+    if (resume) player.play();
     _updateOverlays();
+    _poke();
   }
 
   void _cancelScrub() {
-    scrubTimer?.cancel();
-    ramp.reset();
+    final from = scrubFrom, resume = scrubResume, shown = previewed;
+    _endScrub();
     setState(() => scrubTarget = null);
+    if (shown != null && from != null) _seekTo(from);
+    if (resume) player.play();
     _updateOverlays();
     _poke();
   }
@@ -713,48 +747,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     if (nav != null && nav.canPop()) nav.pop();
   }
 
-  Future<void> _pick<T>(
-    String heading,
-    List<T> options,
-    T? selected,
-    String Function(T) name,
-    void Function(T) choose,
-  ) async {
-    hideTimer?.cancel();
-    final previous = FocusManager.instance.primaryFocus;
-    final picked = await showDialog<T>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(heading, style: text(18, weight: FontWeight.w500)),
-        children: [
-          for (final o in options)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, o),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 26,
-                    child: o == selected
-                        ? const Icon(Icons.check, size: 18, color: green)
-                        : null,
-                  ),
-                  Expanded(
-                    child: Text(
-                      name(o),
-                      style: text(14, color: o == selected ? green : white),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    if (picked != null) choose(picked);
-    _focusHud(previous ?? controls);
-  }
-
   String _trackName(dynamic t, bool captions) {
     if (t.id == 'auto') return 'Auto';
     if (t.id == 'no') return captions ? 'Off' : 'None';
@@ -765,31 +757,31 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     return parts.isEmpty ? 'Track ${t.id}' : parts;
   }
 
-  void _audio() {
+  List<AudioTrack> get _audioTracks => player.state.tracks.audio.where((t) => t.id != 'no').toList();
+  List<SubtitleTrack> get _subtitleTracks => player.state.tracks.subtitle.where((t) => t.id != 'auto').toList();
+
+  void _tracks() {
     if (!ready) return;
-    final tracks = player.state.tracks.audio
-        .where((t) => t.id != 'no')
-        .toList();
-    _pick<AudioTrack>(
-      'Audio',
-      tracks,
-      player.state.track.audio,
-      (t) => _trackName(t, false),
-      player.setAudioTrack,
-    );
+    hideTimer?.cancel();
+    setState(() => showTracks = true);
   }
 
-  void _subtitles() {
-    if (!ready) return;
-    final tracks = player.state.tracks.subtitle
-        .where((t) => t.id != 'auto')
-        .toList();
-    _pick<SubtitleTrack>(
-      'Subtitles',
-      tracks,
-      player.state.track.subtitle,
-      (t) => _trackName(t, true),
-      player.setSubtitleTrack,
+  void _closeTracks() {
+    if (!showTracks) return;
+    setState(() => showTracks = false);
+    _focusHud(tracksFocus);
+  }
+
+  Widget _trackPanel() {
+    final audio = _audioTracks, subtitles = _subtitleTracks;
+    return TrackPanel(
+      audio: [for (final t in audio) _trackName(t, false)],
+      audioSelected: audio.indexOf(player.state.track.audio),
+      subtitles: [for (final t in subtitles) _trackName(t, true)],
+      subtitleSelected: subtitles.indexOf(player.state.track.subtitle),
+      onAudio: (i) => setState(() => player.setAudioTrack(audio[i])),
+      onSubtitle: (i) => setState(() => player.setSubtitleTrack(subtitles[i])),
+      onClose: _closeTracks,
     );
   }
 
@@ -1016,6 +1008,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     errorFocus.dispose();
     stallTimer?.cancel();
     scrubTimer?.cancel();
+    previewTimer?.cancel();
     decoderTimer?.cancel();
     countdown.dispose();
     for (final s in subs) {
@@ -1031,10 +1024,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     volumeFocus.dispose();
     progressFocus.dispose();
     for (final node in [
-      rewindFocus,
-      forwardFocus,
-      audioFocus,
-      subtitlesFocus,
+      tracksFocus,
+      nextEpisodeFocus,
       sourcesFocus,
       muteFocus,
       fullscreenFocus,
@@ -1047,10 +1038,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   @override
   Widget build(BuildContext context) {
-    final showHud = ready && hud && !showSources;
+    final showHud = ready && hud && !showSources && !showTracks;
     return PopScope(
       // On the remote, Back first cancels a scrub, then dismisses Skip Intro/Next Episode, then the overlay.
-      canPop: showSources || showVolume
+      canPop: showSources || showVolume || showTracks
           ? false
           : desktop
           ? !inControls && scrubTarget == null
@@ -1059,6 +1050,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
         if (didPop) return;
         if (showSources) {
           _closeSources();
+        } else if (showTracks) {
+          _closeTracks();
         } else if (showVolume) {
           _closeVolume();
         } else if (scrubTarget != null) {
@@ -1117,8 +1110,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                         ),
                       ),
                     ),
-                    if (ready && !showSources) _overlays(showHud),
-                    if (showHud && showVolume) Positioned(right: 48, bottom: 112, child: _volumeCard()),
+                    if (ready && !showSources && !showTracks) _overlays(showHud),
+                    if (showTracks) Positioned.fill(child: _trackPanel()),
+                    if (showHud && showVolume) Positioned(right: 36, bottom: 100, child: _volumeCard()),
                     if (showSources)
                       Positioned.fill(
                         child: SourcePanel(
@@ -1149,20 +1143,20 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Logo(size: 52),
-        const SizedBox(height: 22),
+        const Logo(size: 40),
+        const SizedBox(height: 18),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
           child: Text(
             title,
             textAlign: TextAlign.center,
             maxLines: 2,
-            style: text(28),
+            style: text(22, weight: FontWeight.w500),
           ),
         ),
         if (subtitle.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text(subtitle, textAlign: TextAlign.center, style: text(15, color: muted)),
+          Text(subtitle, textAlign: TextAlign.center, style: text(13.5, color: muted)),
         ],
         const SizedBox(height: 28),
         if (error == null) ...[
@@ -1230,6 +1224,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
             icon: Icons.skip_next_rounded,
             label: skipping!.kind == SegmentKind.recap ? 'Skip Recap' : 'Skip Intro',
             focusNode: skipFocus,
+            height: 38,
             tooltip: desktop ? 'Skip  (S)' : null,
             onKey: _overlayKey,
             onTap: _skip,
@@ -1238,8 +1233,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
-      right: 48,
-      bottom: showHud ? 196 : 52,
+      right: 40,
+      bottom: showHud ? 116 : 44,
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 220),
         transitionBuilder: (child, animation) => FadeTransition(
@@ -1260,8 +1255,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final label = store.progress(widget.meta, video: '${next['id']}').episodeLabel;
     return Container(
       key: const ValueKey('next'),
-      width: 420,
-      padding: const EdgeInsets.all(14),
+      width: 340,
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: const Color(0xeb121c15),
         borderRadius: BorderRadius.circular(18),
@@ -1274,31 +1269,31 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
           Row(
             children: [
               SizedBox(
-                width: 132,
+                width: 104,
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
-                  child: thumb.isEmpty ? const ColoredBox(color: artwork) : Artwork(thumb, width: 132),
+                  child: thumb.isEmpty ? const ColoredBox(color: artwork) : Artwork(thumb, width: 104),
                 ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('NEXT EPISODE', style: text(11, color: green, weight: FontWeight.w600, spacing: 1.2)),
-                    const SizedBox(height: 6),
+                    Text('NEXT EPISODE', style: text(10, color: green, weight: FontWeight.w600, spacing: 1.1)),
+                    const SizedBox(height: 4),
                     Text(
                       label,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: text(15, weight: FontWeight.w500, height: 1.3),
+                      style: text(13, weight: FontWeight.w500, height: 1.3),
                     ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
@@ -1312,6 +1307,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
               const SizedBox(width: 10),
               Pill(
                 label: 'Watch credits',
+                height: 38,
                 focusNode: creditsFocus,
                 onKey: _overlayKey,
                 onTap: _dismissOverlays,
@@ -1333,35 +1329,48 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     onKey: _volumeKey,
   );
 
+  /// Netflix-style controls: a small title at the top, and at the bottom a thin timeline with the time left
+  /// and one quiet row of buttons. Left/Right on the timeline (or the video) scrub; Down reaches the buttons.
   Widget _hud() {
+    final lead = desktop && !fullscreen ? 90.0 : 36.0;
     return Stack(
       children: [
         Positioned(
           left: 0,
           right: 0,
           top: 0,
-          height: 120,
+          height: 90,
           child: Container(
             decoration: const BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0xc0070c09), Color(0x00070c09)],
+                colors: [Color(0x99070c09), Color(0x00070c09)],
               ),
             ),
             alignment: Alignment.topLeft,
-            padding: EdgeInsets.fromLTRB(
-              fullscreen || !desktop ? 40 : 90,
-              26,
-              40,
-              0,
-            ),
-            child: Pill(
-              icon: Icons.arrow_back_rounded,
-              focusNode: backFocus,
-              tooltip: 'Back  (Esc)',
-              height: 44,
-              onTap: _exit,
+            padding: EdgeInsets.fromLTRB(desktop ? lead - 8 : lead, 20, 36, 0),
+            child: Row(
+              children: [
+                // The remote's Back button leaves the player on TV, so only the desktop shows one.
+                if (desktop) ...[
+                  PlayerButton(icon: Icons.arrow_back_rounded, focusNode: backFocus, tooltip: 'Back  (Esc)', onTap: _exit),
+                  const SizedBox(width: 8),
+                ],
+                Flexible(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(text: title),
+                        if (subtitle.isNotEmpty) TextSpan(text: '   $subtitle', style: text(13, color: const Color(0xffbac6bb))),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text(15, weight: FontWeight.w500),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1371,173 +1380,104 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
             right: 0,
             bottom: 0,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(48, 50, 48, 26),
+              padding: const EdgeInsets.fromLTRB(28, 36, 28, 16),
               decoration: const BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0x00070c09),
-                    Color(0xc0070c09),
-                    Color(0xf5070c09),
-                  ],
+                  colors: [Color(0x00070c09), Color(0xa6070c09), Color(0xe0070c09)],
                 ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // The scrub preview rises over the title, so the title steps aside while scrubbing.
-                  AnimatedOpacity(
-                    opacity: scrubTarget == null ? 1 : 0,
-                    duration: const Duration(milliseconds: 160),
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(text: title),
-                          if (subtitle.isNotEmpty)
-                            TextSpan(
-                              text: '   $subtitle',
-                              style: text(15, color: muted),
-                            ),
-                        ],
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text(20),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
                   ValueListenableBuilder<Duration>(
                     valueListenable: tick,
-                    builder: (context, now, _) => Row(
-                      children: [
-                        Expanded(
-                          child: Focus(
-                            focusNode: progressFocus,
-                            onFocusChange: (f) => setState(() => progressFocused = f),
-                            onKeyEvent: _progressKey,
-                            child: Timeline(
-                              position: now,
-                              duration: duration,
-                              buffered: player.state.buffer,
-                              target: scrubTarget,
-                              focused: progressFocused,
-                              segments: segments,
-                              onScrub: (t) {
-                                _scrub(t);
-                                hideTimer?.cancel();
-                              },
-                              onSeek: (t) {
-                                scrubTarget = t;
-                                _commitScrub();
-                              },
+                    builder: (context, now, _) {
+                      final at = scrubTarget ?? now;
+                      final left = duration > at ? duration - at : Duration.zero;
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: Focus(
+                              focusNode: progressFocus,
+                              onFocusChange: (f) => setState(() => progressFocused = f),
+                              onKeyEvent: _progressKey,
+                              child: Timeline(
+                                // While scrubbing the video shows the preview spot, so "now" stays where you started.
+                                position: scrubFrom ?? now,
+                                duration: duration,
+                                buffered: player.state.buffer,
+                                target: scrubTarget,
+                                focused: progressFocused,
+                                segments: segments,
+                                onScrub: (t) {
+                                  _scrub(t);
+                                  hideTimer?.cancel();
+                                },
+                                onSeek: (t) {
+                                  scrubTarget = t;
+                                  _commitScrub();
+                                },
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Text(
-                          '${clockText(scrubTarget ?? now)} / ${clockText(duration)}',
-                          style: text(13, color: const Color(0xffcbd6cb)),
-                        ),
-                      ],
-                    ),
+                          const SizedBox(width: 10),
+                          SizedBox(
+                            width: 62,
+                            child: Text(
+                              duration > Duration.zero ? clockText(left) : '',
+                              textAlign: TextAlign.right,
+                              style: text(12.5, color: const Color(0xffcbd6cb)),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 6),
                   FocusTraversalGroup(
                     child: Row(
                       children: [
-                        Pill(
-                          icon: Icons.fast_rewind_rounded,
-                          focusNode: rewindFocus,
-                          tooltip: 'Rewind  (←)',
-                          height: 44,
-                          onTap: () => _nudge(-1),
-                        ),
-                        const SizedBox(width: 12),
-                        Pill(
-                          icon: playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
+                        PlayerButton(
+                          icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                           focusNode: controls,
                           tooltip: playing ? 'Pause  (Space)' : 'Play  (Space)',
-                          height: 44,
                           onTap: _toggle,
                         ),
-                        const SizedBox(width: 12),
-                        Pill(
-                          icon: Icons.fast_forward_rounded,
-                          focusNode: forwardFocus,
-                          tooltip: 'Fast-forward  (→)',
-                          height: 44,
-                          onTap: () => _nudge(1),
-                        ),
-                        const SizedBox(width: 12),
-                        Pill(
-                          icon: Icons.record_voice_over_rounded,
-                          focusNode: audioFocus,
-                          tooltip: 'Audio track',
-                          height: 44,
-                          onTap: _audio,
-                        ),
-                        const SizedBox(width: 12),
-                        Pill(
-                          icon: Icons.subtitles_outlined,
-                          focusNode: subtitlesFocus,
-                          tooltip: 'Subtitles',
-                          height: 44,
-                          onTap: _subtitles,
-                        ),
-                        const SizedBox(width: 12),
-                        Pill(
-                          icon: Icons.layers_outlined,
-                          focusNode: sourcesFocus,
-                          tooltip: 'Sources',
-                          height: 44,
-                          onTap: _sources,
-                        ),
+                        const SizedBox(width: 6),
+                        PlayerButton(icon: Icons.subtitles_outlined, label: 'Audio & Subtitles', focusNode: tracksFocus, onTap: _tracks),
+                        if (choices.length > 1) ...[
+                          const SizedBox(width: 6),
+                          PlayerButton(icon: Icons.layers_outlined, label: 'Sources', focusNode: sourcesFocus, onTap: _sources),
+                        ],
                         if (upNext != null) ...[
-                          const SizedBox(width: 12),
-                          Pill(
+                          const SizedBox(width: 6),
+                          PlayerButton(
                             icon: Icons.skip_next_rounded,
+                            label: 'Next Episode',
+                            focusNode: nextEpisodeFocus,
                             tooltip: 'Next episode  (N)',
-                            height: 44,
                             onTap: _playNext,
                           ),
                         ],
                         const Spacer(),
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Pill(
-                              icon: volume == 0
-                                  ? Icons.volume_off_rounded
-                                  : volume < 50
-                                  ? Icons.volume_down_rounded
-                                  : Icons.volume_up_rounded,
-                              focusNode: muteFocus,
-                              tooltip: 'Volume',
-                              height: 44,
-                              onTap: () => showVolume ? _closeVolume() : _openVolume(),
-                            ),
-                            if (store.dialogueBoost)
-                              Positioned(
-                                top: 2,
-                                right: 2,
-                                child: IgnorePointer(
-                                  child: Container(
-                                    width: 10,
-                                    height: 10,
-                                    decoration: BoxDecoration(color: green, shape: BoxShape.circle, border: Border.all(color: ink, width: 2)),
-                                  ),
-                                ),
-                              ),
-                          ],
+                        PlayerButton(
+                          icon: volume == 0
+                              ? Icons.volume_off_rounded
+                              : volume < 50
+                              ? Icons.volume_down_rounded
+                              : Icons.volume_up_rounded,
+                          focusNode: muteFocus,
+                          tooltip: 'Volume',
+                          badge: store.dialogueBoost,
+                          onTap: () => showVolume ? _closeVolume() : _openVolume(),
                         ),
                         // TV remotes have their own volume buttons, so the slider is desktop-only.
                         if (desktop)
                           SizedBox(
-                            width: 130,
+                            width: 96,
                             child: RemoteVolumeKeys(
                               focusNode: volumeFocus,
                               onActivate: _mute,
@@ -1546,26 +1486,29 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                                 _setVolume(v);
                                 _poke();
                               },
-                              child: Slider(
-                                value: volume,
-                                max: 100,
-                                onChanged: (v) {
-                                  _setVolume(v);
-                                  hideTimer?.cancel();
-                                },
-                                onChangeEnd: (_) => _poke(),
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                                ),
+                                child: Slider(
+                                  value: volume,
+                                  max: 100,
+                                  onChanged: (v) {
+                                    _setVolume(v);
+                                    hideTimer?.cancel();
+                                  },
+                                  onChangeEnd: (_) => _poke(),
+                                ),
                               ),
                             ),
                           ),
-                        if (desktop) const SizedBox(width: 12),
                         if (desktop)
-                          Pill(
-                            icon: fullscreen
-                                ? Icons.fullscreen_exit_rounded
-                                : Icons.fullscreen_rounded,
+                          PlayerButton(
+                            icon: fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
                             focusNode: fullscreenFocus,
                             tooltip: 'Full screen  (F)',
-                            height: 44,
                             onTap: () => _setFullscreen(!fullscreen),
                           ),
                       ],
@@ -1598,7 +1541,7 @@ class _CountdownPill extends StatelessWidget {
       return ClipRRect(
         borderRadius: BorderRadius.circular(23),
         child: SizedBox(
-          height: 46,
+          height: 38,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -1617,9 +1560,9 @@ class _CountdownPill extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.play_arrow_rounded, size: 20, color: fg),
+                  Icon(Icons.play_arrow_rounded, size: 18, color: fg),
                   const SizedBox(width: 8),
-                  Text('Next episode', style: text(14, color: fg, weight: FontWeight.w500)),
+                  Text('Next episode', style: text(13, color: fg, weight: FontWeight.w500)),
                 ],
               ),
             ],
