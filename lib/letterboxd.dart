@@ -179,7 +179,6 @@ class Letterboxd {
     }
   }
 
-  List<DiaryEntry> diaryOf(String user) => _diaries[user.toLowerCase()] ?? const [];
 
   /// The member's last 100 diary entries, newest first.
   Future<List<DiaryEntry>> diary(String user, {bool fresh = false}) {

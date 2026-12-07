@@ -246,7 +246,8 @@ void goBack() {
 Route<T> fade<T>(Widget page) => PageRouteBuilder<T>(
   opaque: true,
   pageBuilder: (_, _, _) => page,
-  transitionDuration: const Duration(milliseconds: 220),
-  reverseTransitionDuration: const Duration(milliseconds: 180),
+  // A full-page fade is costly on a TV's GPU, so keep it brief there.
+  transitionDuration: Duration(milliseconds: desktop ? 220 : 130),
+  reverseTransitionDuration: Duration(milliseconds: desktop ? 180 : 110),
   transitionsBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: child),
 );

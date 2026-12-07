@@ -103,8 +103,35 @@ class _SideRailState extends State<SideRail> {
   final railFocus = <String, FocusNode>{};
   FocusNode _focus(String name) => railFocus.putIfAbsent(name, () => FocusNode(debugLabel: name));
 
+  /// The last thing focused on this page outside the rail: Right goes back there.
+  FocusNode? cameFrom;
+
+  /// Collapsed while focus is being handed to the page, so the rail closes the moment you pick something.
+  bool parked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_track);
+  }
+
+  /// The route's focus scope holds both the rail and its page; a route stacked on top has its own.
+  FocusScopeNode? _scope;
+  FocusScopeNode get _page => _scope ?? FocusManager.instance.rootScope;
+
+  bool _onThisPage(FocusNode n) => n.context != null && n.ancestors.contains(_page);
+
+  void _track() {
+    final f = FocusManager.instance.primaryFocus;
+    if (!mounted || f == null || f == railScope || f.ancestors.contains(railScope) || !_onThisPage(f)) return;
+    cameFrom = f;
+    leaving?.cancel();
+    if (parked) setState(() => parked = false);
+  }
+
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_track);
     leaving?.cancel();
     railScope.dispose();
     lookbackFocus.dispose();
@@ -137,6 +164,9 @@ class _SideRailState extends State<SideRail> {
     if (event.logicalKey == LogicalKeyboardKey.arrowLeft) return KeyEventResult.handled;
     final up = event.logicalKey == LogicalKeyboardKey.arrowUp;
     if (!up && event.logicalKey != LogicalKeyboardKey.arrowDown) return KeyEventResult.ignored;
+    // Still browsing the rail: never pull focus out from under the user, and show the rail again.
+    leaving?.cancel();
+    if (parked) setState(() => parked = false);
     // Follow the actual menu order, excluding scroll containers and outgoing
     // animated panels. Geometry must never send Up/Down out into page content.
     final nodes = <FocusNode>[
@@ -164,8 +194,7 @@ class _SideRailState extends State<SideRail> {
   void _tab(String tab) {
     navigatorKey.currentState?.popUntil((r) => r.isFirst);
     currentPage.value = tab;
-    lastRowRestore = null;
-    _leave();
+    _leave(fresh: true);
   }
 
   /// The rail item for the page being shown, so coming back to the rail lands on it.
@@ -180,38 +209,58 @@ class _SideRailState extends State<SideRail> {
     return const ['Home', 'Orbit', 'Movies', 'Series', 'My List'].contains(page) ? _focus(page) : null;
   }
 
-  /// After a remote or keyboard picks a page, hand focus to the page so the rail slides closed.
-  void _leave() {
+  /// Hands focus back to the page: to wherever you came from, or (for a page just picked, [fresh]) its first
+  /// visible control once it has one. The rail collapses right away either way.
+  void _leave({bool fresh = false}) {
     leaving?.cancel();
+    if (!parked) setState(() => parked = true);
+    final back = cameFrom;
+    if (!fresh && back != null && back.canRequestFocus && _onThisPage(back)) {
+      back.requestFocus();
+      return;
+    }
     var tries = 0;
-    leaving = Timer.periodic(const Duration(milliseconds: 80), (timer) {
-      if (!mounted || !railScope.hasFocus || ++tries > 50) return timer.cancel();
-      final restore = lastRowRestore;
-      if (restore != null) {
-        timer.cancel();
-        restore();
+    void attempt(Timer? timer) {
+      if (!mounted || !railScope.hasFocus || ++tries > 125) {
+        timer?.cancel();
         return;
       }
-      final inRail = railScope.descendants.toSet();
+      final screen = Offset.zero & MediaQuery.sizeOf(context);
       final options =
-          FocusManager.instance.rootScope.descendants
-              .where((n) => n is! FocusScopeNode && n.canRequestFocus && !n.skipTraversal && n.context != null && n.traversalDescendants.isEmpty && !inRail.contains(n))
+          _page.descendants
+              .where(
+                (n) =>
+                    n is! FocusScopeNode &&
+                    n.canRequestFocus &&
+                    !n.skipTraversal &&
+                    n.context != null &&
+                    n.traversalDescendants.isEmpty &&
+                    n != railScope &&
+                    !n.ancestors.contains(railScope) &&
+                    n.rect.left >= railWidth - 1 &&
+                    screen.overlaps(n.rect),
+              )
               .toList()
             ..sort((a, b) => a.rect.top != b.rect.top ? a.rect.top.compareTo(b.rect.top) : a.rect.left.compareTo(b.rect.left));
       if (options.isEmpty) return;
-      timer.cancel();
+      timer?.cancel();
+      leaving = null;
       options.first.requestFocus();
-    });
+    }
+
+    // A new page builds over the next frames (Lookback may still be loading), so keep looking for up to 10 s.
+    leaving = Timer.periodic(const Duration(milliseconds: 80), attempt);
   }
 
   @override
   Widget build(BuildContext context) {
+    _scope = FocusScope.of(context);
     final canPop = Navigator.of(context).canPop();
     return ValueListenableBuilder<String>(
       valueListenable: currentPage,
       builder: (context, page, _) {
         bool selected(String tab) => page == tab && !canPop;
-        final open = hovered || focused || decades;
+        final open = (hovered || focused) && !parked;
         final compact = Theme.of(context).platform == TargetPlatform.android;
         final main = _RailList(
           key: const ValueKey('main'),
@@ -221,10 +270,7 @@ class _SideRailState extends State<SideRail> {
               open: open,
               icon: const Icon(Icons.search),
               label: 'Search',
-              onTap: () {
-                lastRowRestore = null;
-                openSearch(context);
-              },
+              onTap: () => openSearch(context),
             ),
             for (final (tab, icon) in const [('Home', Icons.home_rounded), ('Orbit', Icons.public_rounded), ('Movies', Icons.movie_outlined), ('Series', Icons.tv_rounded)])
               _RailItem(focusNode: _focus(tab), open: open, icon: Icon(icon), label: tab, selected: selected(tab), onTap: () => _tab(tab)),
@@ -263,11 +309,19 @@ class _SideRailState extends State<SideRail> {
         );
         return MouseRegion(
           onEnter: (_) => setState(() => hovered = true),
-          onExit: (_) => setState(() => hovered = false),
+          onExit: (_) => setState(() {
+            hovered = false;
+            if (!focused) decades = false;
+          }),
           child: Focus(
             focusNode: railScope,
             onFocusChange: (f) {
-              setState(() => focused = f);
+              setState(() {
+                focused = f;
+                parked = false;
+                // Leaving the rail from the decade list puts the main tabs back, so the rail can close.
+                if (!f && !hovered) decades = false;
+              });
               if (!f) return;
               leaving?.cancel();
               // Pressing Left from the page: land on the item for the page being shown.
@@ -285,7 +339,7 @@ class _SideRailState extends State<SideRail> {
               decoration: BoxDecoration(
                 gradient: LinearGradient(colors: open ? const [Color(0xfa0b140e), Color(0xf00b140e)] : const [Color(0xd9070c09), Color(0x99070c09)]),
                 border: const Border(right: BorderSide(color: Color(0x264d6851))),
-                boxShadow: open ? const [BoxShadow(color: Color(0x99000000), blurRadius: 40)] : const [],
+                boxShadow: open && !compact ? const [BoxShadow(color: Color(0x99000000), blurRadius: 40)] : const [],
               ),
               child: Column(
                 children: [

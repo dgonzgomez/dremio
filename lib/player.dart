@@ -80,7 +80,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   bool completed = false;
   bool ready = false,
       hadPlayed = false,
-      hasFrames = false,
       closed = false,
       hud = true,
       fullscreen = false,
@@ -197,9 +196,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
         duration = d;
         if (hadPlayed && !seekedToResume && d.inMilliseconds > 0) _resume();
         if (ready && mounted) setState(() {});
-      }),
-      player.stream.width.listen((w) {
-        if ((w ?? 0) > 0) hasFrames = true;
       }),
       player.stream.error.listen((_) {
         if (closed) return;
@@ -327,7 +323,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     setState(() {
       ready = false;
       hadPlayed = false;
-      hasFrames = false;
       seekedToResume = false;
       completed = false;
       position = Duration.zero;
@@ -549,12 +544,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     });
   }
 
-  void _savePosition() {
+  void _savePosition({bool notify = false}) {
     if (!ready || completed) return;
     final t = position.inMilliseconds, length = duration.inMilliseconds;
     if (t > 0) {
       resumeMs = t;
-      store.saveProgress(video, t, length);
+      store.saveProgress(video, t, length, notify: notify);
     }
     lastSaved = store.now();
   }
@@ -911,6 +906,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     closed = true;
     attempt++;
     _savePosition();
+    // Posters behind the player skipped the quiet saves; redraw them once, after the tree is unlocked.
+    scheduleMicrotask(() => store.playbackChanges.value++);
     hideTimer?.cancel();
     stallTimer?.cancel();
     scrubTimer?.cancel();

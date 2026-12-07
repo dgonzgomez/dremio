@@ -5,7 +5,6 @@ const green = Color(0xffbdff59);
 const white = Color(0xfff4f8f1);
 const muted = Color(0xff99ab9c);
 const surface = Color(0xff121c15);
-const raised = Color(0xff202d23);
 const artwork = Color(0xff17251b);
 
 ThemeData dremioTheme() {
