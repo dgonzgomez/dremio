@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -12,9 +13,12 @@ import 'fullscreen.dart';
 import 'main.dart';
 import 'net.dart';
 import 'remote_navigation.dart';
+import 'playback_watchdog.dart';
+import 'skip_segments.dart';
 import 'store.dart';
 import 'streams.dart';
 import 'theme.dart';
+import 'timeline.dart';
 import 'widgets.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -26,14 +30,20 @@ class PlayerPage extends StatefulWidget {
 }
 
 /// Re-maximizes once the window has actually left full screen; on macOS that's after the exit animation.
-class _PlayerPageState extends State<PlayerPage> with WindowListener {
-  late final player = Player(
-    configuration: const PlayerConfiguration(title: 'Dremio', bufferSize: 96 * 1024 * 1024),
-  );
-  late final controller = VideoController(player);
+class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTickerProviderStateMixin {
+  /// Set once this session when a file can't use the TV's direct hardware output; later videos then use the copy-back path.
+  static bool compatVideo = false;
+  static const autoplayDelay = Duration(seconds: 10);
+
+  late Player player;
+  late VideoController controller;
+  late Future<void> configured;
   final store = Store.instance;
-  final focus = FocusNode(debugLabel: 'Video'), controls = FocusNode(debugLabel: 'Play/pause');
-  final backFocus = FocusNode(debugLabel: 'Player back'), volumeFocus = FocusNode(debugLabel: 'Volume slider'), progressFocus = FocusNode(debugLabel: 'Progress bar');
+  final focus = FocusNode(debugLabel: 'Video'),
+      controls = FocusNode(debugLabel: 'Play/pause');
+  final backFocus = FocusNode(debugLabel: 'Player back'),
+      volumeFocus = FocusNode(debugLabel: 'Volume slider'),
+      progressFocus = FocusNode(debugLabel: 'Progress bar');
   final rewindFocus = FocusNode(),
       forwardFocus = FocusNode(),
       audioFocus = FocusNode(),
@@ -41,7 +51,21 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       sourcesFocus = FocusNode(),
       muteFocus = FocusNode(),
       fullscreenFocus = FocusNode();
-  List<FocusNode> get bottomNodes => [rewindFocus, controls, forwardFocus, audioFocus, subtitlesFocus, sourcesFocus, muteFocus, if (desktop) volumeFocus, if (desktop) fullscreenFocus];
+  final skipFocus = FocusNode(debugLabel: 'Skip intro'),
+      nextFocus = FocusNode(debugLabel: 'Next episode'),
+      creditsFocus = FocusNode(debugLabel: 'Watch credits');
+  List<FocusNode> get bottomNodes => [
+    rewindFocus,
+    controls,
+    forwardFocus,
+    audioFocus,
+    subtitlesFocus,
+    sourcesFocus,
+    muteFocus,
+    if (desktop) volumeFocus,
+    if (desktop) fullscreenFocus,
+  ];
+  List<FocusNode> get overlayNodes => [skipFocus, nextFocus, creditsFocus];
 
   void _focusHud(FocusNode target) {
     _poke();
@@ -54,22 +78,58 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   List<StreamChoice> choices = [];
   int index = 0, attempt = 0, resumeMs = 0, lastSaved = 0;
   bool completed = false;
-  bool ready = false, hadPlayed = false, hasFrames = false, closed = false, hud = true, fullscreen = false, seekedToResume = false, enteredFullscreen = false, buffering = false;
+  bool ready = false,
+      hadPlayed = false,
+      hasFrames = false,
+      closed = false,
+      hud = true,
+      fullscreen = false,
+      seekedToResume = false,
+      enteredFullscreen = false,
+      buffering = false,
+      progressFocused = false;
   String? error;
-  Timer? hideTimer, stallTimer;
+  Timer? hideTimer, stallTimer, scrubTimer, decoderTimer;
+  final playbackClock = Stopwatch()..start();
+  final watchdog = PlaybackWatchdog();
   Duration position = Duration.zero, duration = Duration.zero;
+
+  /// The HUD listens to this instead of rebuilding the whole page on every frame's position update.
+  final tick = ValueNotifier<Duration>(Duration.zero);
   bool playing = false;
   double volume = 100, unmuted = 100;
+
+  /// The episode or movie playing now; Next Episode swaps it without leaving the player.
+  late String video = widget.video;
+
+  final ramp = SeekRamp();
+  Duration? scrubTarget;
+
+  List<Segment> segments = [];
+  final dismissed = <Segment>{};
+  Segment? skipping;
+  Map? upNext;
+  bool showNext = false, nextDismissed = false;
+  late final AnimationController countdown;
+
   String get type => str(widget.meta, 'type');
   String get title => str(widget.meta, 'name');
+  String get subtitle {
+    if (type != 'series') return '';
+    final p = store.progress(widget.meta, video: video);
+    return p.episodeNumber == null ? '' : p.episodeLabel;
+  }
 
   @override
   void initState() {
     super.initState();
-    resumeMs = store.getInt('position:${widget.video}');
+    resumeMs = store.getInt('position:$video');
     volume = store.getInt('volume', 100).clamp(0, 100).toDouble();
     if (volume > 0) unmuted = volume;
-    player.setVolume(volume);
+    countdown = AnimationController(vsync: this, duration: autoplayDelay)
+      ..addStatusListener((s) {
+        if (s == AnimationStatus.completed && showNext) _playNext();
+      });
     if (desktop) {
       windowManager.addListener(this);
       windowManager.isFullScreen().then((f) {
@@ -79,23 +139,64 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     focus.addListener(() {
       if (mounted) setState(() {});
     });
-    _configure();
+    _createPlayer();
+    stallTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (closed || error != null || choices.isEmpty || index >= choices.length) {
+        return;
+      }
+      if (watchdog.stalled(
+        playbackClock.elapsed,
+        position,
+        playing: playing,
+        started: hadPlayed,
+      )) {
+        _savePosition();
+        _next();
+      }
+    });
+    _findNext();
+    _resolve();
+  }
+
+  /// On Android the decoder renders straight into the video surface (no copying frames through the CPU),
+  /// which is what keeps playback smooth on Fire TV hardware.
+  bool get directVideo => Platform.isAndroid && !compatVideo;
+
+  void _createPlayer() {
+    player = Player(
+      configuration: PlayerConfiguration(
+        title: 'Dremio',
+        bufferSize: (Platform.isAndroid ? 64 : 96) * 1024 * 1024,
+      ),
+    );
+    controller = VideoController(
+      player,
+      configuration: directVideo
+          ? const VideoControllerConfiguration(vo: 'mediacodec_embed', hwdec: 'mediacodec')
+          : const VideoControllerConfiguration(),
+    );
+    player.setVolume(volume);
+    configured = _configure();
     subs.addAll([
       player.stream.playing.listen((p) {
         if (closed) return;
         setState(() => playing = p);
+        if (showNext) p ? countdown.forward() : countdown.stop();
         if (p) _onPlaying();
         if (!p && ready) _savePosition();
         _poke();
       }),
       player.stream.position.listen((p) {
         position = p;
-        if (ready && mounted) setState(() {});
-        if (ready && store.now() - lastSaved > 10000) _savePosition();
+        if (!ready) return;
+        if (store.now() - lastSaved > 10000) _savePosition();
+        if (hud && (p - tick.value).abs() >= const Duration(milliseconds: 250)) tick.value = p;
+        _updateOverlays();
       }),
       player.stream.duration.listen((d) {
         duration = d;
         if (hadPlayed && !seekedToResume && d.inMilliseconds > 0) _resume();
+        if (ready && mounted) setState(() {});
       }),
       player.stream.width.listen((w) {
         if ((w ?? 0) > 0) hasFrames = true;
@@ -108,14 +209,17 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       player.stream.completed.listen((done) {
         if (!done || closed) return;
         final length = duration.inMilliseconds;
-        if (!hadPlayed || (length > 0 && resumeMs < length - 120000 && position.inMilliseconds < length - 120000)) {
+        if (!hadPlayed ||
+            (length > 0 &&
+                resumeMs < length - 120000 &&
+                position.inMilliseconds < length - 120000)) {
           _next();
           return;
         }
         completed = true;
-        store.saveProgress(widget.video, 0, 0);
-        if (type == 'movie') store.setString('lb:finished', widget.video);
-        _exit();
+        store.saveProgress(video, 0, 0);
+        if (type == 'movie') store.setString('lb:finished', video);
+        upNext != null ? _playNext() : _exit();
       }),
       player.stream.buffering.listen((b) {
         if (!closed && mounted && b != buffering) setState(() => buffering = b);
@@ -124,7 +228,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         if (mounted) setState(() {});
       }),
     ]);
-    _resolve();
   }
 
   Future<void> _configure() async {
@@ -135,28 +238,80 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       await native.setProperty('user-agent', userAgent);
       await native.setProperty('network-timeout', '30');
       await native.setProperty('cache', 'yes');
-      await native.setProperty('demuxer-max-back-bytes', '67108864');
+      await native.setProperty(
+        'demuxer-max-back-bytes',
+        Platform.isAndroid ? '16777216' : '67108864',
+      );
+      if (Platform.isAndroid) {
+        // Keyframe seeks land instantly instead of decoding up to the exact frame on the TV's slow CPU.
+        await native.setProperty('hr-seek', 'no');
+        // When the cache runs dry, refill a few seconds before resuming rather than stuttering second by second.
+        await native.setProperty('cache-pause-initial', 'yes');
+        await native.setProperty('cache-pause-wait', '3');
+      }
     }
   }
 
+  /// Swaps in a fresh player on the copy-back video path and restarts the current source where it was.
+  Future<void> _rebuildPlayer() async {
+    if (closed) return;
+    if (position.inMilliseconds > 1000) resumeMs = position.inMilliseconds;
+    for (final s in subs) {
+      s.cancel();
+    }
+    subs.clear();
+    final old = player;
+    _createPlayer();
+    setState(() {});
+    unawaited(old.dispose());
+    _start();
+  }
+
+  /// If the hardware decoder rejected this file, direct output shows nothing; fall back once it's had time to start.
+  void _watchDecoder(int current) {
+    decoderTimer?.cancel();
+    if (!directVideo) return;
+    final from = position;
+    decoderTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      if (closed || current != attempt) return timer.cancel();
+      if (position - from < const Duration(seconds: 3)) return;
+      timer.cancel();
+      final native = player.platform;
+      if (native is! NativePlayer) return;
+      final hasVideo = player.state.tracks.video.any((t) => t.id != 'auto' && t.id != 'no');
+      if (!hasVideo) return;
+      var hw = '';
+      try {
+        hw = await native.getProperty('hwdec-current');
+      } catch (_) {}
+      if (closed || current != attempt || !directVideo) return;
+      if (hw.isNotEmpty && hw != 'no') return;
+      compatVideo = true;
+      _rebuildPlayer();
+    });
+  }
+
   Future<void> _resolve() async {
+    final current = attempt;
     try {
-      final found = await resolveStreams(type, widget.video);
-      if (closed) return;
+      final found = await resolveStreams(type, video);
+      if (closed || current != attempt) return;
       choices = found;
       index = 0;
       if (found.isEmpty) {
         if (type == 'movie') {
-          store.setInt('nostreams:${widget.video}', store.now());
+          store.setInt('nostreams:$video', store.now());
         }
         _fail('No streams found.');
       } else {
         _start();
       }
     } on NoConnection {
-      _fail('Connect a source in Settings.');
+      if (current == attempt) _fail('Connect a source in Settings.');
     } catch (_) {
-      _fail('Couldn’t reach ${sourceById(store.defaultSource).name}.');
+      if (current == attempt) {
+        _fail('Couldn’t reach ${sourceById(store.defaultSource).name}.');
+      }
     }
   }
 
@@ -168,21 +323,35 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     }
     final current = ++attempt;
     final choice = choices[index];
+    decoderTimer?.cancel();
     setState(() {
       ready = false;
       hadPlayed = false;
       hasFrames = false;
       seekedToResume = false;
+      completed = false;
+      position = Duration.zero;
+      duration = Duration.zero;
+      buffering = false;
+      playing = false;
       error = null;
+      scrubTarget = null;
     });
-    stallTimer?.cancel();
+    watchdog.reset(playbackClock.elapsed);
     try {
+      await configured;
+      if (closed || current != attempt) return;
+      await player.stop();
+      if (closed || current != attempt) return;
       final address = await preflight(choice);
       if (closed || current != attempt) return;
-      await player.open(Media(address, httpHeaders: {'User-Agent': userAgent, ...choice.headers}), play: true);
-      stallTimer = Timer(const Duration(seconds: 35), () {
-        if (!closed && current == attempt && !hasFrames) _next();
-      });
+      await player.open(
+        Media(
+          address,
+          httpHeaders: {'User-Agent': userAgent, ...choice.headers},
+        ),
+        play: true,
+      );
     } catch (_) {
       if (!closed && current == attempt) _next();
     }
@@ -199,35 +368,180 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     if (hadPlayed) return;
     hadPlayed = true;
     ready = true;
-    store.recordPlayback(widget.meta, widget.video);
+    store.recordPlayback(widget.meta, video);
     if (duration.inMilliseconds > 0) _resume();
     setState(() {});
     _poke();
     _addOnlineSubtitles(attempt);
+    _loadSegments(attempt);
+    _watchDecoder(attempt);
   }
 
   /// Fills in subtitles when the source has no English track (common with 4K remuxes); they're listed, not switched on.
   Future<void> _addOnlineSubtitles(int current) async {
     final native = player.platform;
     if (native is! NativePlayer) return;
-    if (player.state.tracks.subtitle.any((t) => t.id != 'auto' && t.id != 'no' && (t.language ?? '').toLowerCase().startsWith('en'))) {
+    if (player.state.tracks.subtitle.any(
+      (t) =>
+          t.id != 'auto' &&
+          t.id != 'no' &&
+          (t.language ?? '').toLowerCase().startsWith('en'),
+    )) {
       return;
     }
     try {
-      for (final s in await onlineSubtitles(type, widget.video)) {
+      for (final s in await onlineSubtitles(type, video)) {
         if (closed || current != attempt) return;
         await native.command(['sub-add', s.url, 'auto', s.name, s.language]);
       }
     } catch (_) {}
   }
 
+  /// Intro and credits times: the file's own chapters when they're named, otherwise TheIntroDB.
+  Future<void> _loadSegments(int current) async {
+    final native = player.platform;
+    final chapters = <({String title, Duration time})>[];
+    if (native is NativePlayer) {
+      try {
+        final count = int.tryParse(await native.getProperty('chapter-list/count')) ?? 0;
+        for (var i = 0; i < count && i < 64; i++) {
+          final seconds = double.tryParse(await native.getProperty('chapter-list/$i/time'));
+          if (seconds == null) continue;
+          chapters.add((
+            title: await native.getProperty('chapter-list/$i/title'),
+            time: Duration(milliseconds: (seconds * 1000).round()),
+          ));
+        }
+      } catch (_) {}
+    }
+    for (var i = 0; i < 20 && duration == Duration.zero; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      if (closed || current != attempt) return;
+    }
+    var found = segmentsFromChapters(chapters, duration);
+    final remote = await introDbSegments(video);
+    if (closed || current != attempt) return;
+    // Fill whichever kinds the chapters didn't name.
+    final kinds = found.map((s) => s.kind == SegmentKind.recap ? SegmentKind.intro : s.kind).toSet();
+    found = [
+      ...found,
+      ...remote.where((s) => !kinds.contains(s.kind == SegmentKind.recap ? SegmentKind.intro : s.kind)),
+    ]..sort((a, b) => a.start.compareTo(b.start));
+    setState(() => segments = found);
+    _updateOverlays();
+  }
+
+  void _findNext() {
+    upNext = type == 'series'
+        ? nextEpisode(widget.meta['videos'], video) ??
+              nextEpisode(store.recalled(str(widget.meta, 'id'))?['videos'], video)
+        : null;
+  }
+
+  /// Shows Skip Intro inside an intro or recap, and the next-episode card once the credits roll.
+  void _updateOverlays() {
+    if (closed || !mounted) return;
+    final t = position, length = duration;
+    Segment? skip;
+    var next = false;
+    if (ready && scrubTarget == null && length > Duration.zero) {
+      for (final s in segments) {
+        if (s.kind != SegmentKind.credits &&
+            !dismissed.contains(s) &&
+            s.contains(t, length) &&
+            s.endIn(length) - t > const Duration(seconds: 2)) {
+          skip = s;
+          break;
+        }
+      }
+      next = upNext != null &&
+          !nextDismissed &&
+          t >= creditsStart(segments, length) &&
+          length - t > const Duration(seconds: 3);
+    }
+    if (skip == skipping && next == showNext) return;
+    final focusWasOnOverlay = overlayNodes.any((n) => n.hasFocus);
+    setState(() {
+      skipping = skip;
+      showNext = next;
+    });
+    if (next && !countdown.isAnimating && countdown.value == 0 && playing) {
+      countdown.forward(from: 0);
+    } else if (!next) {
+      countdown
+        ..stop()
+        ..value = 0;
+    }
+    // On the remote, the button that just appeared takes focus (Select presses it), unless you're in the controls.
+    final target = next ? nextFocus : (skip != null ? skipFocus : null);
+    if (!desktop && target != null && (focus.hasPrimaryFocus || focusWasOnOverlay)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && target.context != null) target.requestFocus();
+      });
+    } else if (target == null && focusWasOnOverlay) {
+      focus.requestFocus();
+    }
+  }
+
+  void _skip() {
+    final s = skipping;
+    if (s == null) return;
+    dismissed.add(s);
+    _seekTo(s.endIn(duration));
+    _updateOverlays();
+  }
+
+  void _dismissOverlays() {
+    if (skipping != null) dismissed.add(skipping!);
+    if (showNext) nextDismissed = true;
+    focus.requestFocus();
+    _updateOverlays();
+  }
+
+  /// Moves to the next episode without leaving the player.
+  void _playNext() {
+    final next = upNext;
+    if (closed || next == null) return;
+    if (!completed) store.saveProgress(video, 0, 0);
+    decoderTimer?.cancel();
+    scrubTimer?.cancel();
+    countdown
+      ..stop()
+      ..value = 0;
+    attempt++;
+    setState(() {
+      video = '${next['id']}';
+      resumeMs = store.getInt('position:$video');
+      choices = [];
+      index = 0;
+      ready = false;
+      hadPlayed = false;
+      completed = false;
+      segments = [];
+      dismissed.clear();
+      skipping = null;
+      showNext = false;
+      nextDismissed = false;
+      scrubTarget = null;
+      position = Duration.zero;
+      duration = Duration.zero;
+      error = null;
+    });
+    focus.requestFocus();
+    player.stop();
+    _findNext();
+    _resolve();
+  }
+
   void _resume() {
     seekedToResume = true;
+    watchdog.seeking(playbackClock.elapsed, Duration(milliseconds: resumeMs));
     if (resumeMs > 1000) player.seek(Duration(milliseconds: resumeMs));
   }
 
   void _fail(String message) {
     if (closed) return;
+    attempt++;
     player.stop();
     setState(() {
       ready = false;
@@ -240,36 +554,88 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     final t = position.inMilliseconds, length = duration.inMilliseconds;
     if (t > 0) {
       resumeMs = t;
-      store.saveProgress(widget.video, t, length);
+      store.saveProgress(video, t, length);
     }
     lastSaved = store.now();
   }
 
   void _poke() {
     if (!mounted) return;
+    tick.value = position;
     if (!hud) setState(() => hud = true);
     hideTimer?.cancel();
     hideTimer = Timer(const Duration(seconds: 10), () {
-      if (mounted && ready) _hideHud();
+      if (mounted && ready && scrubTarget == null) _hideHud();
     });
   }
 
   void _hideHud() {
     hideTimer?.cancel();
-    if (inControls) focus.requestFocus();
+    if (inControls && !overlayNodes.any((n) => n.hasFocus)) {
+      final overlay = showNext ? nextFocus : (skipping != null ? skipFocus : null);
+      (!desktop && overlay?.context != null ? overlay! : focus).requestFocus();
+    }
     setState(() => hud = false);
   }
 
   void _toggle() {
     if (!ready) return;
+    if (scrubTarget != null) return _commitScrub();
     player.playOrPause();
     _poke();
   }
 
-  void _seek(int seconds) {
+  void _seekTo(Duration target) {
     if (!ready) return;
-    final target = position + Duration(seconds: seconds);
-    player.seek(target < Duration.zero ? Duration.zero : (duration > Duration.zero && target > duration ? duration : target));
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : (duration > Duration.zero && target > duration ? duration : target);
+    position = clamped;
+    tick.value = clamped;
+    watchdog.seeking(playbackClock.elapsed, clamped);
+    player.seek(clamped);
+    _poke();
+  }
+
+  /// One press (or held repeat) of a seek key. Moves a preview marker; the real seek happens once you pause on it.
+  void _nudge(int direction, {bool repeat = false, int floor = 10}) {
+    if (!ready) return;
+    final seconds = ramp.step(direction, repeat: repeat, now: playbackClock.elapsed, floor: floor);
+    if (seconds == 0) return;
+    if (duration <= Duration.zero) {
+      _seekTo(position + Duration(seconds: seconds * direction));
+      return;
+    }
+    var target = (scrubTarget ?? position) + Duration(seconds: seconds * direction);
+    if (target < Duration.zero) target = Duration.zero;
+    if (target > duration) target = duration;
+    _scrub(target);
+    scrubTimer = Timer(Duration(milliseconds: desktop ? 650 : 900), _commitScrub);
+  }
+
+  void _scrub(Duration target) {
+    scrubTimer?.cancel();
+    final starting = scrubTarget == null;
+    setState(() => scrubTarget = target);
+    if (starting) _updateOverlays();
+    _poke();
+  }
+
+  void _commitScrub() {
+    scrubTimer?.cancel();
+    final target = scrubTarget;
+    if (target == null || !mounted) return;
+    ramp.reset();
+    setState(() => scrubTarget = null);
+    _seekTo(target);
+    _updateOverlays();
+  }
+
+  void _cancelScrub() {
+    scrubTimer?.cancel();
+    ramp.reset();
+    setState(() => scrubTarget = null);
+    _updateOverlays();
     _poke();
   }
 
@@ -304,7 +670,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     if (nav != null && nav.canPop()) nav.pop();
   }
 
-  Future<void> _pick<T>(String heading, List<T> options, T? selected, String Function(T) name, void Function(T) choose) async {
+  Future<void> _pick<T>(
+    String heading,
+    List<T> options,
+    T? selected,
+    String Function(T) name,
+    void Function(T) choose,
+  ) async {
     hideTimer?.cancel();
     final previous = FocusManager.instance.primaryFocus;
     final picked = await showDialog<T>(
@@ -317,9 +689,17 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
               onPressed: () => Navigator.pop(context, o),
               child: Row(
                 children: [
-                  SizedBox(width: 26, child: o == selected ? const Icon(Icons.check, size: 18, color: green) : null),
+                  SizedBox(
+                    width: 26,
+                    child: o == selected
+                        ? const Icon(Icons.check, size: 18, color: green)
+                        : null,
+                  ),
                   Expanded(
-                    child: Text(name(o), style: text(14, color: o == selected ? green : white)),
+                    child: Text(
+                      name(o),
+                      style: text(14, color: o == selected ? green : white),
+                    ),
                   ),
                 ],
               ),
@@ -335,30 +715,55 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   String _trackName(dynamic t, bool captions) {
     if (t.id == 'auto') return 'Auto';
     if (t.id == 'no') return captions ? 'Off' : 'None';
-    final parts = [t.title, t.language].where((s) => s != null && '$s'.isNotEmpty).join(' · ');
+    final parts = [
+      t.title,
+      t.language,
+    ].where((s) => s != null && '$s'.isNotEmpty).join(' · ');
     return parts.isEmpty ? 'Track ${t.id}' : parts;
   }
 
   void _audio() {
     if (!ready) return;
-    final tracks = player.state.tracks.audio.where((t) => t.id != 'no').toList();
-    _pick<AudioTrack>('Audio', tracks, player.state.track.audio, (t) => _trackName(t, false), player.setAudioTrack);
+    final tracks = player.state.tracks.audio
+        .where((t) => t.id != 'no')
+        .toList();
+    _pick<AudioTrack>(
+      'Audio',
+      tracks,
+      player.state.track.audio,
+      (t) => _trackName(t, false),
+      player.setAudioTrack,
+    );
   }
 
   void _subtitles() {
     if (!ready) return;
-    final tracks = player.state.tracks.subtitle.where((t) => t.id != 'auto').toList();
-    _pick<SubtitleTrack>('Subtitles', tracks, player.state.track.subtitle, (t) => _trackName(t, true), player.setSubtitleTrack);
+    final tracks = player.state.tracks.subtitle
+        .where((t) => t.id != 'auto')
+        .toList();
+    _pick<SubtitleTrack>(
+      'Subtitles',
+      tracks,
+      player.state.track.subtitle,
+      (t) => _trackName(t, true),
+      player.setSubtitleTrack,
+    );
   }
 
   void _sources() {
     if (choices.isEmpty) return;
-    _pick<int>('Sources', List.generate(choices.length, (i) => i), index, (i) => choices[i].label, (i) {
-      if (i == index) return;
-      _savePosition();
-      index = i;
-      _start();
-    });
+    _pick<int>(
+      'Sources',
+      List.generate(choices.length, (i) => i),
+      index,
+      (i) => choices[i].label,
+      (i) {
+        if (i == index) return;
+        _savePosition();
+        index = i;
+        _start();
+      },
+    );
   }
 
   void _setVolume(double v) {
@@ -372,21 +777,46 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   void _mute() => _setVolume(volume > 0 ? 0 : unmuted);
 
   bool get inControls => ready && focus.hasFocus && !focus.hasPrimaryFocus;
+  bool get onOverlay => overlayNodes.any((n) => n.hasFocus);
+
+  bool _isSelect(LogicalKeyboardKey k) =>
+      k == LogicalKeyboardKey.select ||
+      k == LogicalKeyboardKey.enter ||
+      k == LogicalKeyboardKey.gameButtonA;
 
   KeyEventResult _key(FocusNode node, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    final k = e.logicalKey;
-    if (k == LogicalKeyboardKey.mediaPlayPause || k == LogicalKeyboardKey.mediaPlay || k == LogicalKeyboardKey.mediaPause) {
+    final k = e.logicalKey, repeat = e is KeyRepeatEvent;
+    if (k == LogicalKeyboardKey.mediaPlayPause ||
+        k == LogicalKeyboardKey.mediaPlay ||
+        k == LogicalKeyboardKey.mediaPause) {
       _toggle();
+      return KeyEventResult.handled;
+    }
+    // The remote's ⏪/⏩ buttons work from anywhere and start at bigger jumps.
+    if (k == LogicalKeyboardKey.mediaFastForward) {
+      _nudge(1, repeat: repeat, floor: 30);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.mediaRewind) {
+      _nudge(-1, repeat: repeat, floor: 30);
       return KeyEventResult.handled;
     }
     if (!focus.hasPrimaryFocus) {
       if (desktop || !inControls) return KeyEventResult.ignored;
-      return playerControlStep(k, back: backFocus, play: controls, progress: progressFocus, video: focus, bottom: bottomNodes, request: _focusHud);
+      return playerControlStep(
+        k,
+        back: backFocus,
+        play: controls,
+        progress: progressFocus,
+        video: focus,
+        bottom: bottomNodes,
+        request: _focusHud,
+      );
     }
-    if (!desktop && (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter)) {
+    if (!desktop && _isSelect(k)) {
       _toggle();
     } else if (!desktop && k == LogicalKeyboardKey.arrowDown) {
       if (!ready) return KeyEventResult.ignored;
@@ -395,14 +825,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       if (ready) _focusHud(progressFocus);
     } else if (k == LogicalKeyboardKey.space || k == LogicalKeyboardKey.keyK) {
       _toggle();
-    } else if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.keyJ) {
-      _seek(-10);
-    } else if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.keyL) {
-      _seek(10);
-    } else if (k == LogicalKeyboardKey.mediaFastForward) {
-      _seek(30);
-    } else if (k == LogicalKeyboardKey.mediaRewind) {
-      _seek(-30);
+    } else if (k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.keyJ) {
+      _nudge(-1, repeat: repeat);
+    } else if (k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.keyL) {
+      _nudge(1, repeat: repeat);
     } else if (k == LogicalKeyboardKey.arrowUp) {
       _setVolume(volume + 10);
       _poke();
@@ -414,12 +842,68 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     } else if (k == LogicalKeyboardKey.keyM) {
       _mute();
       _poke();
+    } else if (k == LogicalKeyboardKey.keyS && skipping != null) {
+      _skip();
+    } else if (k == LogicalKeyboardKey.keyN && showNext) {
+      _playNext();
+    } else if (k == LogicalKeyboardKey.enter && scrubTarget != null) {
+      _commitScrub();
     } else if (k == LogicalKeyboardKey.escape) {
-      fullscreen ? _setFullscreen(false) : _exit();
+      if (scrubTarget != null) {
+        _cancelScrub();
+      } else {
+        fullscreen ? _setFullscreen(false) : _exit();
+      }
     } else {
       return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
+  }
+
+  /// Left/Right on the progress bar scrub with the same acceleration as on the video.
+  KeyEventResult _progressKey(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+      _nudge(k == LogicalKeyboardKey.arrowLeft ? -1 : 1, repeat: e is KeyRepeatEvent);
+      return KeyEventResult.handled;
+    }
+    if (_isSelect(k) || k == LogicalKeyboardKey.space) {
+      if (e is KeyDownEvent) _toggle();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Remote keys on Skip Intro / Next Episode: sideways moves between the card's buttons or scrubs, Up/Down open the controls.
+  KeyEventResult _overlayKey(KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final k = e.logicalKey;
+    final left = k == LogicalKeyboardKey.arrowLeft, right = k == LogicalKeyboardKey.arrowRight;
+    if (left || right) {
+      if (showNext && right && nextFocus.hasFocus) {
+        creditsFocus.requestFocus();
+      } else if (showNext && left && creditsFocus.hasFocus) {
+        nextFocus.requestFocus();
+      } else if (skipFocus.hasFocus) {
+        focus.requestFocus();
+        _nudge(left ? -1 : 1, repeat: e is KeyRepeatEvent);
+      }
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowUp) {
+      _focusHud(progressFocus);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowDown) {
+      _focusHud(controls);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -429,39 +913,53 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _savePosition();
     hideTimer?.cancel();
     stallTimer?.cancel();
+    scrubTimer?.cancel();
+    decoderTimer?.cancel();
+    countdown.dispose();
     for (final s in subs) {
       s.cancel();
     }
     if (desktop) windowManager.removeListener(this);
     if (enteredFullscreen) FullScreen.set(false);
     player.dispose();
+    tick.dispose();
     focus.dispose();
     controls.dispose();
     backFocus.dispose();
     volumeFocus.dispose();
     progressFocus.dispose();
-    for (final node in [rewindFocus, forwardFocus, audioFocus, subtitlesFocus, sourcesFocus, muteFocus, fullscreenFocus]) {
+    for (final node in [
+      rewindFocus,
+      forwardFocus,
+      audioFocus,
+      subtitlesFocus,
+      sourcesFocus,
+      muteFocus,
+      fullscreenFocus,
+      ...overlayNodes,
+    ]) {
       node.dispose();
     }
     super.dispose();
-  }
-
-  String _clock(Duration d) {
-    final s = d.inSeconds;
-    return s >= 3600 ? '${s ~/ 3600}:${(s ~/ 60 % 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}' : '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
   }
 
   @override
   Widget build(BuildContext context) {
     final showHud = ready && hud;
     return PopScope(
-      // On the remote, Back first dismisses the overlay; Escape on desktop keeps its old behavior.
-      canPop: desktop ? !inControls : !showHud,
+      // On the remote, Back first cancels a scrub, then dismisses Skip Intro/Next Episode, then the overlay.
+      canPop: desktop
+          ? !inControls && scrubTarget == null
+          : !showHud && scrubTarget == null && !onOverlay,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (desktop) {
+        if (scrubTarget != null) {
+          _cancelScrub();
+        } else if (desktop) {
           focus.requestFocus();
           _poke();
+        } else if (onOverlay) {
+          _dismissOverlays();
         } else {
           _hideHud();
         }
@@ -473,7 +971,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
           autofocus: true,
           onKeyEvent: _key,
           child: MouseRegion(
-            cursor: showHud ? SystemMouseCursors.basic : SystemMouseCursors.none,
+            cursor: showHud
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.none,
             onHover: (_) => _poke(),
             child: Listener(
               onPointerSignal: (e) {
@@ -487,18 +987,29 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Video(controller: controller, controls: NoVideoControls, fill: Colors.black),
-                    if (!ready) _loading(),
-                    // Big files can take a while to fill mpv's cache after playback has nominally started.
-                    if (ready && (buffering || duration == Duration.zero)) _buffering(),
-                    AnimatedOpacity(
-                      opacity: showHud ? 1 : 0,
-                      duration: const Duration(milliseconds: 220),
-                      child: ExcludeFocus(
-                        excluding: !showHud,
-                        child: IgnorePointer(ignoring: !showHud, child: _hud()),
+                    RepaintBoundary(
+                      child: Video(
+                        key: ObjectKey(controller),
+                        controller: controller,
+                        controls: NoVideoControls,
+                        fill: Colors.black,
                       ),
                     ),
+                    if (!ready) _loading(),
+                    // Big files can take a while to fill mpv's cache after playback has nominally started.
+                    if (ready && (buffering || duration == Duration.zero))
+                      _buffering(),
+                    RepaintBoundary(
+                      child: AnimatedOpacity(
+                        opacity: showHud ? 1 : 0,
+                        duration: const Duration(milliseconds: 220),
+                        child: ExcludeFocus(
+                          excluding: !showHud,
+                          child: IgnorePointer(ignoring: !showHud, child: _hud()),
+                        ),
+                      ),
+                    ),
+                    if (ready) _overlays(showHud),
                   ],
                 ),
               ),
@@ -519,15 +1030,29 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         const SizedBox(height: 22),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
-          child: Text(title, textAlign: TextAlign.center, maxLines: 2, style: text(28)),
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            style: text(28),
+          ),
         ),
+        if (subtitle.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(subtitle, textAlign: TextAlign.center, style: text(15, color: muted)),
+        ],
         const SizedBox(height: 28),
         if (error == null)
           const Swirl()
         else ...[
           Text(error!, style: text(15, color: green)),
           const SizedBox(height: 22),
-          Pill(icon: Icons.arrow_back_rounded, label: 'Back', autofocus: true, onTap: _exit),
+          Pill(
+            icon: Icons.arrow_back_rounded,
+            label: 'Back',
+            autofocus: true,
+            onTap: _exit,
+          ),
         ],
       ],
     ),
@@ -537,7 +1062,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     child: Center(
       child: Container(
         padding: const EdgeInsets.fromLTRB(26, 22, 26, 18),
-        decoration: BoxDecoration(color: const Color(0xb3070c09), borderRadius: BorderRadius.circular(22)),
+        decoration: BoxDecoration(
+          color: const Color(0xb3070c09),
+          borderRadius: BorderRadius.circular(22),
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -550,8 +1078,110 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     ),
   );
 
+  /// Skip Intro and the next-episode card sit bottom right, above the controls when they're showing.
+  Widget _overlays(bool showHud) {
+    final card = showNext && upNext != null
+        ? _nextCard(upNext!)
+        : skipping != null
+        ? Pill(
+            key: const ValueKey('skip'),
+            icon: Icons.skip_next_rounded,
+            label: skipping!.kind == SegmentKind.recap ? 'Skip Recap' : 'Skip Intro',
+            focusNode: skipFocus,
+            tooltip: desktop ? 'Skip  (S)' : null,
+            onKey: _overlayKey,
+            onTap: _skip,
+          )
+        : null;
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      right: 48,
+      bottom: showHud ? 196 : 52,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween(begin: const Offset(.08, 0), end: Offset.zero).animate(animation),
+            child: child,
+          ),
+        ),
+        child: card ?? const SizedBox.shrink(),
+      ),
+    );
+  }
+
+  Widget _nextCard(Map next) {
+    var thumb = '${next['thumbnail'] ?? ''}';
+    if (!thumb.startsWith('https://')) thumb = str(widget.meta, 'background');
+    final label = store.progress(widget.meta, video: '${next['id']}').episodeLabel;
+    return Container(
+      key: const ValueKey('next'),
+      width: 420,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xeb121c15),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0x1ff4f8f1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 132,
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: thumb.isEmpty ? const ColoredBox(color: artwork) : Artwork(thumb, width: 132),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('NEXT EPISODE', style: text(11, color: green, weight: FontWeight.w600, spacing: 1.2)),
+                    const SizedBox(height: 6),
+                    Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: text(15, weight: FontWeight.w500, height: 1.3),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _CountdownPill(
+                  focusNode: nextFocus,
+                  progress: countdown,
+                  onKey: _overlayKey,
+                  onTap: _playNext,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Pill(
+                label: 'Watch credits',
+                focusNode: creditsFocus,
+                onKey: _overlayKey,
+                onTap: _dismissOverlays,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _hud() {
-    final total = duration.inMilliseconds;
     return Stack(
       children: [
         Positioned(
@@ -561,11 +1191,26 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
           height: 120,
           child: Container(
             decoration: const BoxDecoration(
-              gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xc0070c09), Color(0x00070c09)]),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xc0070c09), Color(0x00070c09)],
+              ),
             ),
             alignment: Alignment.topLeft,
-            padding: EdgeInsets.fromLTRB(fullscreen || !desktop ? 40 : 90, 26, 40, 0),
-            child: Pill(icon: Icons.arrow_back_rounded, focusNode: backFocus, tooltip: 'Back  (Esc)', height: 44, onTap: _exit),
+            padding: EdgeInsets.fromLTRB(
+              fullscreen || !desktop ? 40 : 90,
+              26,
+              40,
+              0,
+            ),
+            child: Pill(
+              icon: Icons.arrow_back_rounded,
+              focusNode: backFocus,
+              tooltip: 'Back  (Esc)',
+              height: 44,
+              onTap: _exit,
+            ),
           ),
         ),
         if (ready)
@@ -576,64 +1221,138 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
             child: Container(
               padding: const EdgeInsets.fromLTRB(48, 50, 48, 26),
               decoration: const BoxDecoration(
-                gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00070c09), Color(0xc0070c09), Color(0xf5070c09)]),
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x00070c09),
+                    Color(0xc0070c09),
+                    Color(0xf5070c09),
+                  ],
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: text(20)),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: RemoteSliderKeys(
-                          focusNode: progressFocus,
-                          value: total > 0 ? position.inMilliseconds.clamp(0, total).toDouble() : 0,
-                          maximum: total > 0 ? total.toDouble() : 1,
-                          step: 10000,
-                          onActivate: _toggle,
-                          onChanged: (value) {
-                            if (total <= 0) return;
-                            final target = Duration(milliseconds: value.round());
-                            setState(() => position = target);
-                            player.seek(target);
-                            _poke();
-                          },
-                          child: Slider(
-                            value: total > 0 ? position.inMilliseconds.clamp(0, total).toDouble() : 0,
-                            max: total > 0 ? total.toDouble() : 1,
-                            onChanged: total > 0
-                                ? (v) {
-                                    setState(() => position = Duration(milliseconds: v.round()));
-                                    hideTimer?.cancel();
-                                  }
-                                : null,
-                            onChangeEnd: (v) {
-                              player.seek(Duration(milliseconds: v.round()));
-                              _poke();
-                            },
+                  // The scrub preview rises over the title, so the title steps aside while scrubbing.
+                  AnimatedOpacity(
+                    opacity: scrubTarget == null ? 1 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(text: title),
+                          if (subtitle.isNotEmpty)
+                            TextSpan(
+                              text: '   $subtitle',
+                              style: text(15, color: muted),
+                            ),
+                        ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text(20),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  ValueListenableBuilder<Duration>(
+                    valueListenable: tick,
+                    builder: (context, now, _) => Row(
+                      children: [
+                        Expanded(
+                          child: Focus(
+                            focusNode: progressFocus,
+                            onFocusChange: (f) => setState(() => progressFocused = f),
+                            onKeyEvent: _progressKey,
+                            child: Timeline(
+                              position: now,
+                              duration: duration,
+                              buffered: player.state.buffer,
+                              target: scrubTarget,
+                              focused: progressFocused,
+                              segments: segments,
+                              onScrub: (t) {
+                                _scrub(t);
+                                hideTimer?.cancel();
+                              },
+                              onSeek: (t) {
+                                scrubTarget = t;
+                                _commitScrub();
+                              },
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text('${_clock(position)} / ${_clock(duration)}', style: text(13, color: const Color(0xffcbd6cb))),
-                    ],
+                        const SizedBox(width: 12),
+                        Text(
+                          '${clockText(scrubTarget ?? now)} / ${clockText(duration)}',
+                          style: text(13, color: const Color(0xffcbd6cb)),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 10),
                   FocusTraversalGroup(
                     child: Row(
                       children: [
-                        Pill(icon: Icons.replay_10_rounded, focusNode: rewindFocus, tooltip: 'Back 10 seconds  (←)', height: 44, onTap: () => _seek(-10)),
+                        Pill(
+                          icon: Icons.fast_rewind_rounded,
+                          focusNode: rewindFocus,
+                          tooltip: 'Rewind  (←)',
+                          height: 44,
+                          onTap: () => _nudge(-1),
+                        ),
                         const SizedBox(width: 12),
-                        Pill(icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded, focusNode: controls, tooltip: playing ? 'Pause  (Space)' : 'Play  (Space)', height: 44, onTap: _toggle),
+                        Pill(
+                          icon: playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          focusNode: controls,
+                          tooltip: playing ? 'Pause  (Space)' : 'Play  (Space)',
+                          height: 44,
+                          onTap: _toggle,
+                        ),
                         const SizedBox(width: 12),
-                        Pill(icon: Icons.forward_10_rounded, focusNode: forwardFocus, tooltip: 'Forward 10 seconds  (→)', height: 44, onTap: () => _seek(10)),
+                        Pill(
+                          icon: Icons.fast_forward_rounded,
+                          focusNode: forwardFocus,
+                          tooltip: 'Fast-forward  (→)',
+                          height: 44,
+                          onTap: () => _nudge(1),
+                        ),
                         const SizedBox(width: 12),
-                        Pill(icon: Icons.record_voice_over_rounded, focusNode: audioFocus, tooltip: 'Audio track', height: 44, onTap: _audio),
+                        Pill(
+                          icon: Icons.record_voice_over_rounded,
+                          focusNode: audioFocus,
+                          tooltip: 'Audio track',
+                          height: 44,
+                          onTap: _audio,
+                        ),
                         const SizedBox(width: 12),
-                        Pill(icon: Icons.subtitles_outlined, focusNode: subtitlesFocus, tooltip: 'Subtitles', height: 44, onTap: _subtitles),
+                        Pill(
+                          icon: Icons.subtitles_outlined,
+                          focusNode: subtitlesFocus,
+                          tooltip: 'Subtitles',
+                          height: 44,
+                          onTap: _subtitles,
+                        ),
                         const SizedBox(width: 12),
-                        Pill(icon: Icons.layers_outlined, focusNode: sourcesFocus, tooltip: 'Sources', height: 44, onTap: _sources),
+                        Pill(
+                          icon: Icons.layers_outlined,
+                          focusNode: sourcesFocus,
+                          tooltip: 'Sources',
+                          height: 44,
+                          onTap: _sources,
+                        ),
+                        if (upNext != null) ...[
+                          const SizedBox(width: 12),
+                          Pill(
+                            icon: Icons.skip_next_rounded,
+                            tooltip: 'Next episode  (N)',
+                            height: 44,
+                            onTap: _playNext,
+                          ),
+                        ],
                         const Spacer(),
                         Pill(
                           icon: volume == 0
@@ -672,7 +1391,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                         if (desktop) const SizedBox(width: 12),
                         if (desktop)
                           Pill(
-                            icon: fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                            icon: fullscreen
+                                ? Icons.fullscreen_exit_rounded
+                                : Icons.fullscreen_rounded,
                             focusNode: fullscreenFocus,
                             tooltip: 'Full screen  (F)',
                             height: 44,
@@ -688,4 +1409,54 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       ],
     );
   }
+}
+
+/// The Next Episode button: a Pill whose fill sweeps across as the autoplay countdown runs.
+class _CountdownPill extends StatelessWidget {
+  const _CountdownPill({required this.focusNode, required this.progress, required this.onTap, this.onKey});
+  final FocusNode focusNode;
+  final Animation<double> progress;
+  final VoidCallback onTap;
+  final KeyEventResult Function(KeyEvent event)? onKey;
+
+  @override
+  Widget build(BuildContext context) => Lift(
+    focusNode: focusNode,
+    onTap: onTap,
+    onKey: onKey,
+    builder: (context, active) {
+      final fg = active ? ink : white;
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(23),
+        child: SizedBox(
+          height: 46,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                color: active ? const Color(0xffd5ff91) : const Color(0xcc202b23),
+              ),
+              AnimatedBuilder(
+                animation: progress,
+                builder: (context, _) => FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: progress.value,
+                  child: ColoredBox(color: active ? green : const Color(0x59bdff59)),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.play_arrow_rounded, size: 20, color: fg),
+                  const SizedBox(width: 8),
+                  Text('Next episode', style: text(14, color: fg, weight: FontWeight.w500)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }

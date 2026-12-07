@@ -96,6 +96,14 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.4
+
+- Fire TV: smoother playback. Video goes straight from the TV's hardware decoder to the screen, seeks land faster, and the player no longer redraws itself on every frame. If a file can't play that way, Dremio switches back to the old method on its own.
+- Seeking speeds up the longer you go: quick presses or holding Left/Right (or the remote's rewind and fast-forward buttons) ramp from 10 seconds to minutes at a time. A marker on the timeline shows where you'll land, how far you're jumping, and whether it's the intro or credits; the jump happens when you stop pressing or press Select.
+- Skip Intro: a button appears during intros and recaps, using the video's own chapters or community timestamps from TheIntroDB.
+- Next Episode: when the credits start, a card for the next episode appears and plays it after 10 seconds, or choose Watch credits. Finishing an episode moves on to the next one.
+- The player shows which episode you're watching, and a stream that stops moving mid-play is swapped for the next source automatically.
+
 ### 0.6.3
 
 - Fire TV: the sidebar closes when you open a page, Search, or a Lookback decade. Coming back lands on that page. Right from the rail returns to the first poster of the row you left, scrolled out from under the bar. Down on Settings and Up on the profile stay in the rail.

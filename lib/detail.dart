@@ -122,10 +122,10 @@ class _DetailPageState extends State<DetailPage> {
       await promptLog(context, meta);
       if (!mounted) return;
     }
+    // Next Episode can move on inside the player, so land on wherever playback ended up.
+    final latest = Store.instance.getString('video:${str(meta, "id")}', video);
     setState(() {
-      if (episodeView) {
-        resumeVideo = Store.instance.getString('video:${str(meta, "id")}', video);
-      }
+      if (episodeView || (series && latest != video)) resumeVideo = latest;
     });
   }
 
