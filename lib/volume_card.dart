@@ -24,8 +24,8 @@ class VolumeCard extends StatelessWidget {
   Widget build(BuildContext context) => Focus(
     onKeyEvent: onKey,
     child: Container(
-      width: 270,
-      padding: const EdgeInsets.all(8),
+      width: 230,
+      padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
         color: const Color(0xeb121c15),
         borderRadius: BorderRadius.circular(18),
@@ -59,18 +59,18 @@ class VolumeRow extends StatelessWidget {
     scale: 1.02,
     builder: (context, active) => AnimatedContainer(
       duration: const Duration(milliseconds: 140),
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(color: active ? const Color(0xffd5ff91) : Colors.transparent, borderRadius: BorderRadius.circular(12)),
       child: Row(
         children: [
-          Icon(icon, size: 19, color: active ? ink : white),
-          const SizedBox(width: 12),
-          Expanded(child: Text(label, style: text(14.5, color: active ? ink : white, weight: FontWeight.w500))),
+          Icon(icon, size: 17, color: active ? ink : white),
+          const SizedBox(width: 10),
+          Expanded(child: Text(label, style: text(13, color: active ? ink : white, weight: FontWeight.w500))),
           AnimatedContainer(
             duration: const Duration(milliseconds: 140),
-            width: 38,
-            height: 22,
+            width: 34,
+            height: 20,
             padding: const EdgeInsets.all(3),
             alignment: on ? Alignment.centerRight : Alignment.centerLeft,
             decoration: BoxDecoration(
@@ -78,8 +78,8 @@ class VolumeRow extends StatelessWidget {
               borderRadius: BorderRadius.circular(11),
             ),
             child: Container(
-              width: 16,
-              height: 16,
+              width: 14,
+              height: 14,
               decoration: BoxDecoration(
                 color: on ? (active ? const Color(0xffd5ff91) : ink) : (active ? ink : const Color(0xff8a998c)),
                 shape: BoxShape.circle,

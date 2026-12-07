@@ -102,4 +102,15 @@ void main() {
       isFalse,
     );
   });
+
+  test('a seek gets the startup allowance and a keyframe landing short of it counts as progress', () {
+    final watch = PlaybackWatchdog()..reset(Duration.zero);
+    watch.stalled(const Duration(seconds: 2), const Duration(seconds: 1), playing: true, started: true);
+    watch.seeking(const Duration(seconds: 10), const Duration(minutes: 80));
+    expect(watch.stalled(const Duration(seconds: 50), const Duration(minutes: 80), playing: true, started: true), isFalse);
+    // Lands 4 s before the target on a keyframe and plays on from there.
+    expect(watch.stalled(const Duration(seconds: 52), const Duration(minutes: 79, seconds: 56), playing: true, started: true), isFalse);
+    expect(watch.stalled(const Duration(seconds: 80), const Duration(minutes: 79, seconds: 57), playing: true, started: true), isFalse);
+    expect(watch.stalled(const Duration(seconds: 111), const Duration(minutes: 79, seconds: 57), playing: true, started: true), isTrue);
+  });
 }

@@ -85,7 +85,7 @@ class Timeline extends StatefulWidget {
 }
 
 class _TimelineState extends State<Timeline> {
-  static const inset = 14.0, height = 30.0;
+  static const inset = 8.0, height = 22.0;
   Duration? hover;
 
   Duration _at(double dx, double width) {
@@ -148,6 +148,7 @@ class _TimelineState extends State<Timeline> {
   );
 }
 
+/// A small label over the marker: where you'll land, and the part of the show it's in.
 class _Bubble extends StatelessWidget {
   const _Bubble({required this.x, required this.width, required this.time, this.delta, this.segment});
   final double x, width;
@@ -155,36 +156,30 @@ class _Bubble extends StatelessWidget {
   final Duration? delta;
   final Segment? segment;
 
-  static const bubbleWidth = 138.0;
+  static const bubbleWidth = 120.0;
 
   @override
   Widget build(BuildContext context) {
     final left = (x - bubbleWidth / 2).clamp(0.0, math.max(0.0, width - bubbleWidth)).toDouble();
-    final sign = (delta ?? Duration.zero).isNegative ? '−' : '+';
     return Positioned(
       left: left,
-      bottom: _TimelineState.height / 2 + 14,
+      bottom: _TimelineState.height / 2 + 10,
       width: bubbleWidth,
       child: IgnorePointer(
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-          decoration: BoxDecoration(
-            color: const Color(0xeb121c15),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0x33bdff59)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(clockText(time), style: text(22, weight: FontWeight.w500, spacing: .3)),
-              if (delta != null || segment != null) const SizedBox(height: 3),
-              if (delta != null || segment != null)
-                Text(
-                  [if (delta != null) '$sign${clockText(delta!)}', if (segment != null) segment!.label].join('  ·  '),
-                  maxLines: 1,
-                  style: text(12.5, color: delta != null ? green : muted, weight: FontWeight.w500),
-                ),
-            ],
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(color: const Color(0xe6070c09), borderRadius: BorderRadius.circular(8)),
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: clockText(time)),
+                  if (segment != null) TextSpan(text: '  ${segment!.label}', style: text(11, color: green, weight: FontWeight.w600)),
+                ],
+              ),
+              maxLines: 1,
+              style: text(13, weight: FontWeight.w600, spacing: .2),
+            ),
           ),
         ),
       ),
@@ -202,7 +197,7 @@ class _TrackPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     const inset = _TimelineState.inset;
-    final w = size.width - inset * 2, cy = size.height / 2, h = focused || target != null ? 5.0 : 3.0;
+    final w = size.width - inset * 2, cy = size.height / 2, h = focused || target != null ? 4.0 : 3.0;
     double px(Duration d) => inset + w * fraction(d).clamp(0.0, 1.0);
     RRect bar(double from, double to) => RRect.fromLTRBR(from, cy - h / 2, math.max(from, to), cy + h / 2, Radius.circular(h / 2));
 
@@ -212,19 +207,16 @@ class _TrackPainter extends CustomPainter {
     // Scrubbing back dims the part you'd rewind over; scrubbing forward tints the part you'd skip.
     canvas.drawRRect(bar(inset, t == null ? now : math.min(now, px(t))), Paint()..color = green);
     if (t == null) {
-      if (focused) canvas.drawCircle(Offset(now, cy), 14, Paint()..color = green.withValues(alpha: .3));
-      canvas.drawCircle(Offset(now, cy), focused ? 8 : 6, Paint()..color = green);
+      if (focused) canvas.drawCircle(Offset(now, cy), 10, Paint()..color = green.withValues(alpha: .3));
+      canvas.drawCircle(Offset(now, cy), focused ? 6 : 4.5, Paint()..color = green);
       return;
     }
     // Scrubbing: the stretch you're about to jump over, a tick where you are, and the thumb where you'll land.
     final to = px(t);
     canvas.drawRRect(bar(math.min(now, to), math.max(now, to)), Paint()..color = green.withValues(alpha: .45));
-    canvas.drawRRect(RRect.fromLTRBR(now - 1.5, cy - 7, now + 1.5, cy + 7, const Radius.circular(1.5)), Paint()..color = white);
-    canvas.drawLine(Offset(to, cy - 14), Offset(to, cy), Paint()
-      ..color = const Color(0x66bdff59)
-      ..strokeWidth = 2);
-    canvas.drawCircle(Offset(to, cy), 14, Paint()..color = green.withValues(alpha: .3));
-    canvas.drawCircle(Offset(to, cy), 8, Paint()..color = green);
+    canvas.drawRRect(RRect.fromLTRBR(now - 1, cy - 5, now + 1, cy + 5, const Radius.circular(1)), Paint()..color = white);
+    canvas.drawCircle(Offset(to, cy), 10, Paint()..color = green.withValues(alpha: .3));
+    canvas.drawCircle(Offset(to, cy), 6, Paint()..color = green);
   }
 
   @override
