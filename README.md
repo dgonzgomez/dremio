@@ -96,6 +96,12 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.5
+
+- Fire TV feels snappier: the focused poster no longer bobs (it kept the TV redrawing nonstop), big catalog and series lists load in the background instead of freezing scrolling, posters behind the player stay idle during playback, and page fades are quicker.
+- Sidebar: Right takes you back to where you were before opening it. Picking a page closes the sidebar right away, even while the page loads, and moving around the sidebar no longer gets interrupted by focus jumping to the page. Leaving the Lookback decades closes it too.
+- Pressing Up at the top of a page stays put instead of jumping into the sidebar.
+
 ### 0.6.4
 
 - Fire TV: smoother playback. Video goes straight from the TV's hardware decoder to the screen, seeks land faster, and the player no longer redraws itself on every frame. If a file can't play that way, Dremio switches back to the old method on its own.

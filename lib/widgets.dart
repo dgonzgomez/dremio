@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -32,7 +33,8 @@ class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
   bool get _active => _focused || _hovered;
 
   void _update() {
-    if (_active) {
+    // The bob would keep a TV redrawing every frame for as long as anything has focus, so the TV just lifts.
+    if (_active && !Platform.isAndroid) {
       _bob.repeat(reverse: true);
     } else {
       _bob.stop();
@@ -495,7 +497,6 @@ class _ShelfState extends State<Shelf> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_onFocus);
-    if (identical(lastRowRestore, _restoreFirst)) lastRowRestore = null;
     _row.dispose();
     _scroll.dispose();
     super.dispose();
@@ -504,17 +505,7 @@ class _ShelfState extends State<Shelf> {
   void _onFocus() {
     final focused = FocusManager.instance.primaryFocus;
     if (focused == null || !focused.ancestors.contains(_row)) return;
-    lastRowRestore = _restoreFirst;
     _reveal(focused);
-  }
-
-  Future<void> _restoreFirst() async {
-    if (!mounted || !_scroll.hasClients) return;
-    await _scroll.animateTo(0, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic);
-    if (!mounted) return;
-    await WidgetsBinding.instance.endOfFrame;
-    final cards = _cards(_row);
-    if (cards.isNotEmpty) cards.first.requestFocus();
   }
 
   void _page(int direction) {

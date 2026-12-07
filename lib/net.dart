@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
 
@@ -11,7 +12,14 @@ Future<dynamic> getJson(String url, {Duration timeout = const Duration(seconds: 
   final response = await _client.get(Uri.parse(url), headers: {'User-Agent': userAgent}).timeout(timeout);
   if (response.statusCode != 200) throw http.ClientException('HTTP ${response.statusCode}', Uri.parse(url));
   if (response.bodyBytes.length > 8 * 1024 * 1024) throw http.ClientException('Response too large', Uri.parse(url));
-  return jsonDecode(utf8.decode(response.bodyBytes));
+  return _decode(response.bodyBytes);
+}
+
+/// Catalog lists and long series (every episode embedded) take tens of milliseconds to parse on a Fire TV,
+/// enough to stall scrolling, so anything big is parsed on a background isolate.
+Future<dynamic> _decode(List<int> bytes) async {
+  if (bytes.length < 48 * 1024) return jsonDecode(utf8.decode(bytes));
+  return Isolate.run(() => jsonDecode(utf8.decode(bytes)));
 }
 
 /// Some home networks reset TLS handshakes over IPv6 (large post-quantum

@@ -119,6 +119,54 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('Right returns to where you entered the rail from, not the top of the page', (tester) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final top = FocusNode(debugLabel: 'top'), lower = FocusNode(debugLabel: 'lower');
+    addTearDown(top.dispose);
+    addTearDown(lower.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.android),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned(left: 300, top: 0, child: TextButton(focusNode: top, onPressed: () {}, child: const Text('Top'))),
+              Positioned(left: 300, top: 300, child: TextButton(focusNode: lower, onPressed: () {}, child: const Text('Lower'))),
+              const Positioned(left: 0, top: 0, bottom: 0, child: SideRail()),
+            ],
+          ),
+        ),
+      ),
+    );
+    lower.requestFocus();
+    await tester.pumpAndSettle();
+    node('Movies').requestFocus();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(SideRail)).width, greaterThan(150), reason: 'rail opens with focus');
+    await press(tester, LogicalKeyboardKey.arrowRight);
+    expect(lower.hasPrimaryFocus, isTrue);
+    expect(tester.getSize(find.byType(SideRail)).width, lessThan(100), reason: 'rail closes');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('leaving the decade list closes the rail', (tester) async {
+    await showRail(tester);
+    node('Lookback').requestFocus();
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(node('1940s').hasPrimaryFocus, isTrue);
+    await press(tester, LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.rect.left, greaterThanOrEqualTo(290), reason: 'focus moved to the page');
+    expect(tester.getSize(find.byType(SideRail)).width, lessThan(100));
+    expect(find.text('1940s'), findsNothing, reason: 'main tabs are back for next time');
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('desktop logo has no focusable action either', (tester) async {
     await showRail(tester, height: 800, platform: TargetPlatform.windows);
     final logo = find.byKey(const ValueKey('sidebar-logo'));

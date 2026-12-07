@@ -8,9 +8,6 @@ class OpenSidebarIntent extends Intent {
   const OpenSidebarIntent();
 }
 
-/// Scrolls the last shelf back to its first poster. Dismissing the rail calls this so we don't land on a leftover visible card.
-Future<void> Function()? lastRowRestore;
-
 /// The hero stays mounted; shelves remain lazy. Offscreen destinations are
 /// rebuilt by scrolling to their known extent before requesting remote focus.
 class RemoteBrowseList extends StatefulWidget {
@@ -63,7 +60,7 @@ class _RemoteBrowseListState extends State<RemoteBrowseList> {
         move(0, primary!.rect.center.dx);
         return KeyEventResult.handled;
       }
-      return KeyEventResult.ignored; // Hero → top navigation.
+      return KeyEventResult.handled; // Top of the page: stay put rather than drifting into the sidebar.
     }
     if (target > widget.shelves.length || moving) return KeyEventResult.handled;
     move(target, primary!.rect.center.dx);

@@ -109,7 +109,7 @@ class Catalog extends ChangeNotifier {
         try {
           final metas = _lean(await _fetch(spec));
           if (metas.isEmpty) continue;
-          await _file(spec).writeAsString(jsonEncode({'metas': metas}));
+          await _writeCatalog(_file(spec).path, metas);
           _catalogs[spec] = metas;
           changed = true;
         } catch (e) {
@@ -450,6 +450,9 @@ List<Meta> _lean(List<Meta> metas) {
   }
   return metas;
 }
+
+Future<void> _writeCatalog(String path, List<Meta> metas) =>
+    Isolate.run(() => File(path).writeAsStringSync(jsonEncode({'metas': metas})));
 
 /// Runs on a background isolate so the splash keeps animating.
 Map<String, List<Meta>> _loadCatalogs(String dir, List<String> specs, Map<String, String> bundled) {

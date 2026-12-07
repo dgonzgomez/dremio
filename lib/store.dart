@@ -146,10 +146,11 @@ class Store {
     playbackChanges.value++;
   }
 
-  void saveProgress(String video, int position, int duration) {
+  /// [notify] redraws every poster card; the player saves quietly every few seconds and notifies once it closes.
+  void saveProgress(String video, int position, int duration, {bool notify = true}) {
     setInt('position:$video', position);
     setInt('duration:$video', duration);
-    playbackChanges.value++;
+    if (notify) playbackChanges.value++;
   }
 
   void learn(Meta m) {
