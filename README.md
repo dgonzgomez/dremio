@@ -96,6 +96,12 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.6
+
+- New Search, built for the remote: an on-screen keyboard (letters, or `123` for numbers and symbols) with Space, Delete and Clear. A Bluetooth keyboard or phone remote app can type straight in.
+- Results appear as you type, with All / Movies / Series filters, a large top result you can play right away, and separate Series and Movies rows. Moving into the results folds the keyboard away so they get more room; Left or Back brings it back.
+- Suggestions under the keyboard from your recent searches and matching titles. Before you type, Search shows what's trending this week and what you opened lately.
+
 ### 0.6.5
 
 - Fire TV feels snappier: the focused poster no longer bobs (it kept the TV redrawing nonstop), big catalog and series lists load in the background instead of freezing scrolling, posters behind the player stay idle during playback, and page fades are quicker.
