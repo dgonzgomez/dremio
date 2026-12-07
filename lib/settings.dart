@@ -564,11 +564,11 @@ class _SettingsPageState extends State<SettingsPage> {
           updateStatus = 'Version ${release.version} is available.';
         }
       });
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         setState(() {
           updating = false;
-          updateStatus = 'Couldn’t reach GitHub.';
+          updateStatus = 'Couldn’t reach GitHub (${connectionProblem(e)}). Try again in a moment.';
         });
       }
     }
