@@ -96,6 +96,11 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 0.6.7
+
+- New source picker: a panel over the paused video lists up to 20 sources, best match first, each showing its quality, what the file is (e.g. WEB-DL · H.264 · Atmos 5.1), whether it starts instantly, its size, seeders, languages and where it came from. Quality chips filter the list, and switching keeps your place. "Choose source" is also on the loading screen while a source starts, and on the error screen when one fails. Automatic fallback still gives up after 8 tries.
+- Dialogue boost, off by default: the volume button in the player now opens a card with Dialogue boost and Mute. Boost makes voices clearer against loud music and effects, using a louder center channel, Dolby's own night mode and a gentle bass dip. Nothing in it pumps or distorts, and loud scenes can no longer clip. A green dot on the volume button shows when it's on.
+
 ### 0.6.6
 
 - New Search, built for the remote: an on-screen keyboard (letters, or `123` for numbers and symbols) with Space, Delete and Clear. A Bluetooth keyboard or phone remote app can type straight in.
