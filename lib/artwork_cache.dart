@@ -138,6 +138,36 @@ class ArtworkCache {
     }
   }
 
+  /// Bytes of artwork on disk, for Settings.
+  Future<int> bytes() async {
+    var total = 0;
+    try {
+      await for (final entity in directory.list()) {
+        if (entity is File && entity.path.endsWith('.image')) total += await entity.length();
+      }
+    } on FileSystemException {
+      /* The operating system may clear its cache directory. */
+    }
+    return total;
+  }
+
+  /// Deletes all saved artwork; it downloads again as pages need it.
+  Future<void> clear() async {
+    try {
+      await for (final entity in directory.list()) {
+        if (entity is File && entity.path.endsWith('.image')) {
+          try {
+            await entity.delete();
+          } on FileSystemException {
+            /* Already gone. */
+          }
+        }
+      }
+    } on FileSystemException {
+      /* Nothing to clear. */
+    }
+  }
+
   Future<void> prune() =>
       _pruning ??= _trim().whenComplete(() => _pruning = null);
 
