@@ -157,6 +157,9 @@ test('Roku recommendations, all hero selections, similar titles, and genre order
  assert.ok(line,err+'\n'+out);
  await rm(testRoot,{recursive:true,force:true});
  const actual=JSON.parse(line.slice(7));
+ const discovery=JSON.parse(out.split('\n').find(x=>x.startsWith('DISCOVERY:')).slice(10));
+ assert.deepEqual(discovery.featured,['proven']);
+ assert.deepEqual(discovery.displayed,Array.from({length:100},(_,i)=>'id-'+i));
  const expected=JSON.parse(await readFile(path.join(root,'test/recommendation-expected.json'),'utf8'));
  for(const key of Object.keys(expected))assert.deepEqual(actual[key]??actual[key.toLowerCase()],expected[key],key);
  const hash=out.split('\n').find(x=>x.startsWith('HASH:'));

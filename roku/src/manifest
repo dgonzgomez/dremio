@@ -1,7 +1,7 @@
 title=Dremio
 major_version=7
 minor_version=0
-build_version=24
+build_version=25
 subtitle=Movies, series, and your orbit
 ui_resolutions=hd
 mm_icon_focus_hd=pkg:/images/menu-icon-hd.png

@@ -2,7 +2,7 @@ import 'package:dremio/lookback.dart';
 import 'package:dremio/store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Meta movie(int id, {bool family = false}) => {'id': '$id', 'name': 'Movie $id', 'genres': ['Comedy', if (family) 'Family']};
+Meta movie(int id, {bool family = false}) => {'id': '$id', 'name': 'Movie number-$id', 'genres': ['Comedy', if (family) 'Family']};
 
 void main() {
   test('party picks are stable all day, independent of catalog order, and rotate tomorrow', () {
@@ -36,7 +36,7 @@ void main() {
     final animated = {'id': 'adult', 'genres': ['Animation', 'Comedy']};
     expect(familyMovie(animated), isFalse);
     final row = lookbackRow([animated, animated, movie(1), movie(2)], {'1'});
-    expect(row.map((m) => m['id']), ['adult', '2', '1']);
+    expect(row.map((m) => m['id']), ['adult', '2']);
   });
 
   test('party comedy includes wild-night and stoner titles in the requested decades', () {

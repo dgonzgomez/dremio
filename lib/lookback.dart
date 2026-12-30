@@ -1,16 +1,14 @@
 import 'dart:math';
 
 import 'store.dart';
+import 'discovery.dart';
 
 bool familyMovie(Meta movie) => genres(movie).any((g) => const {'family', 'children', 'kids'}.contains(g.toLowerCase()));
 
 /// Keeps family films as occasional discoveries in general Lookback rows.
 /// Family's own row remains unrestricted. Animation alone isn't a kids label.
 List<Meta> lookbackRow(Iterable<Meta> movies, Set<String> used, {bool family = false, int limit = 20}) {
-  final seen = <String>{};
-  final candidates = movies.where((m) => seen.add(str(m, 'id'))).toList();
-  final fresh = candidates.where((m) => !used.contains(str(m, 'id'))).toList();
-  if (fresh.length < 10) fresh.addAll(candidates.where((m) => used.contains(str(m, 'id'))).take(10 - fresh.length));
+  final fresh = distinctPicks(movies, {...used}).toList();
   if (family) return fresh.take(limit).toList();
   final grownup = fresh.where((m) => !familyMovie(m)).toList();
   final kids = fresh.where(familyMovie).take(2).toList();

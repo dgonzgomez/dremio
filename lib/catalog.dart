@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'net.dart';
+import 'discovery.dart';
 import 'daily_shelf.dart';
 import 'store.dart';
 
@@ -98,7 +99,10 @@ class Catalog extends ChangeNotifier {
 
   List<Meta> catalog(String spec) => _catalogs[spec] ?? const [];
 
-  List<Meta> mexicanCinema() => dailyCinemaShelf(playable(catalog('movie/x-mexican-cinema')).where(hasArtwork));
+  List<Meta> mexicanCinema() {
+    final collection = catalog('movie/x-mexican-cinema');
+    return dailyCinemaShelf(playable(collection).where(hasArtwork), limit: collection.length);
+  }
 
   Future<void> refresh({bool force = false}) async {
     if (_refreshing) return;
@@ -276,6 +280,8 @@ class Catalog extends ChangeNotifier {
     for (final k in ['name', 'poster', 'background', 'logo', 'description', 'releaseInfo', 'released', 'year', 'imdbRating', 'runtime']) {
       if (str(m, k).isNotEmpty && str(m, k) != 'null') o[k] = str(m, k);
     }
+    final votes = audienceVotes(m);
+    if (votes != null) o['imdbVotes'] = votes;
     final g = genres(m);
     if (g.isNotEmpty) o['genres'] = g;
     if (!o.containsKey('releaseInfo') && o.containsKey('year')) o['releaseInfo'] = o['year'];
@@ -288,15 +294,19 @@ class Catalog extends ChangeNotifier {
   final Set<String> _known = {}, _streamingIds = {};
   final Map<String, DateTime> _released = {};
 
+  final _votes = <String, int>{};
   void _index() {
     if (_indexed == _version) return;
     _known.clear();
+    _votes.clear();
     _streamingIds.clear();
     _released.clear();
     _catalogs.forEach((key, list) {
       final service = services.any((s) => key.endsWith('/x-${s[0]}'));
       for (final m in list) {
         final id = str(m, 'id');
+        final votes = audienceVotes(m);
+        if (votes != null) _votes[id] = max(_votes[id] ?? 0, votes);
         if (!key.contains('/year/')) _known.add(id);
         if (service) _streamingIds.add(id);
         final r = DateTime.tryParse(str(m, 'released'));
@@ -381,7 +391,9 @@ class Catalog extends ChangeNotifier {
     for (final m in pool) {
       if (!hasArtwork(m) || !hasArtwork(m, background: true) || _store.saved(m) || _store.watched(m) || rating(m) < floor || !known(m) || theatrical(m)) continue;
       final id = str(m, 'id');
-      value[id] = (rating(m) - 7) * 1.1 + popularity(m) * 1.3 + (released(m) >= year - 1 ? 0.5 : 0) + (peak > 0 ? 2.5 * (_store.affinity(m) / peak).clamp(0, 1) : 0) + jitter(id + salt) * 0.6;
+      final pop = popularity(m), votes = _votes[id];
+      if (salt.startsWith('hero') && !featuredAudience(votes, pop)) continue;
+      value[id] = ratingLift(rating(m), votes, pop) * 1.1 + pop * 1.3 + (released(m) >= year - 1 ? 0.5 : 0) + (peak > 0 ? 2.5 * (_store.affinity(m) / peak).clamp(0, 1) : 0) + jitter(id + salt) * 0.6;
       out.add(m);
     }
     out.sort((a, b) => value[str(b, 'id')]!.compareTo(value[str(a, 'id')]!));
@@ -389,6 +401,7 @@ class Catalog extends ChangeNotifier {
   }
 
   List<Meta> similar(Meta meta, [int count = 20]) {
+    _index();
     final id = str(meta, 'id'), want = genres(meta).toSet();
     if (want.isEmpty) return const [];
     final value = <String, double>{};
@@ -398,19 +411,23 @@ class Catalog extends ChangeNotifier {
       if (!hasArtwork(m) || !hasArtwork(m, background: true) || other == id || rating(m) < 6.5 || theatrical(m)) continue;
       final shared = genres(m).where(want.contains).length;
       if (shared == 0) continue;
-      value[other] = shared / want.length * 3 + (rating(m) - 7) + popularity(m) + jitter(other + id) * 0.4;
+      value[other] = shared / want.length * 3 + ratingLift(rating(m), _votes[other], popularity(m)) + popularity(m) + jitter(other + id) * 0.4;
       out.add(m);
     }
     out.sort((a, b) => value[str(b, 'id')]!.compareTo(value[str(a, 'id')]!));
-    return out.take(count).toList();
+    return distinctPicks(out, {}).take(count).toList();
   }
 
   static List<Meta> wide(List<Meta> list, Set<String> skip, int count) => list.where((m) => Catalog.instance.hasArtwork(m) && Catalog.instance.hasArtwork(m, background: true) && !skip.contains(str(m, 'id'))).take(count).toList();
 
   List<Meta> heroes(String? type) {
-    final home = mix(wide(ranked(pool('movie'), 'heroHome', 7.3), {}, 3), wide(ranked(pool('series'), 'heroHome', 7.3), {}, 2));
+    final used = <String>{};
+    List<Meta> pick(List<Meta> list, int count) => distinctPicks(list, used).take(count).toList();
+    final home = mix(pick(ranked(pool('movie'), 'heroHome', 7.3), 3), pick(ranked(pool('series'), 'heroHome', 7.3), 2));
     if (type == null) return home;
-    return wide(ranked(pool(type), 'hero$type', 7.3), home.map((m) => str(m, 'id')).toSet(), 5);
+    final candidates = ranked(pool(type), 'hero$type', 7.3);
+    final picks = pick(candidates, 5);
+    return picks.isEmpty ? distinctPicks(candidates, {}).take(5).toList() : picks;
   }
 
   List<String> genreRows(String? type, int count) {
