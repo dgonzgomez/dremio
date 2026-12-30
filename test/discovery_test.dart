@@ -11,12 +11,26 @@ void main() {
     expect(ratingLift(10, 37, 1), lessThan(ratingLift(8, 50000, 0)));
   });
 
-  test('five overlapping shelves keep one Potter and scan beyond the cap', () {
+  test('Comedy and Action share one Cliff Booth, but sequels and remakes stay eligible', () {
+    final used = <String>{};
+    final cliff = <String, dynamic>{'id': 'tt1', 'type': 'movie', 'name': 'Cliff Booth', 'year': '2026'};
+    final comedy = distinctPicks([cliff, {'id': 'a', 'name': 'Harry Potter and the Goblet of Fire'}], used).toList();
+    final action = distinctPicks([
+      cliff,
+      {...cliff, 'id': 'alias', 'name': ' CLIFF  BOOTH '},
+      {...cliff, 'id': 'remake', 'year': '2040'},
+      {'id': 'b', 'name': 'Harry Potter and the Deathly Hallows: Part 1'},
+    ], used);
+    expect(comedy.map((m) => m['id']), ['tt1', 'a']);
+    expect(action.map((m) => m['id']), ['remake', 'b']);
+  });
+
+  test('five overlapping shelves skip duplicate releases and scan beyond the cap', () {
     final used = <String>{};
     reserveTitle(used, {'id': 'hero', 'name': 'Harry Potter and the Goblet of Fire'});
     final pool = <Meta>[
       {'id': 'hero', 'name': 'Localized name'},
-      {'id': 'sequel', 'name': 'Harry Potter and the Deathly Hallows: Part 1'},
+      {'id': 'alias', 'name': 'Harry Potter and the Goblet of Fire'},
       for (var i = 0; i < 100; i++) {'id': 'id-$i', 'name': 'Film #$i'},
     ];
     final rows = List.generate(5, (_) => distinctPicks(pool, used).take(20).toList());

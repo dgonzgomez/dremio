@@ -1,5 +1,10 @@
 # What’s new
 
+### 7.0.2
+
+- The Add-ons page now accepts links copied from Stremio Web. Paste the full install link in Settings and Dremio pulls out the configured manifest for you.
+- A movie or show gets one spot per page, even when it belongs to several genres. If a movie appears in Comedy, Action can use that space for another film. Separate sequels and remakes are eligible again.
+
 ### 7.0.1
 
 - Windows has a round Dremio icon with dedicated sizes for the taskbar and desktop.

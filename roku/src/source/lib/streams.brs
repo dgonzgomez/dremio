@@ -114,12 +114,22 @@ function DAddonLink(input as string) as string
         if (first = "<" and last = ">") or (first = Chr(34) and last = Chr(34)) or (first = Chr(39) and last = Chr(39)) then input = Mid(input,2,Len(input) - 2).Trim()
     end if
     input = input.Replace(Chr(13),"").Replace(Chr(10),"").Replace(Chr(9),"")
+    wrapper = CreateObject("roRegex","^https://app\.strem\.io/(?:shell-v[0-9.]+/)?#/addons/[^?#]*\?([^#]+)$","i").Match(input)
+    if wrapper.Count() > 1
+        encoded = "" : found = 0
+        for each param in wrapper[1].Split("&")
+            if Left(param,6) = "addon=" then found++ : encoded = Mid(param,7)
+        end for
+        if found <> 1 or DMatches(encoded,"%(?![0-9a-f]{2})") then return ""
+        input = encoded.DecodeUriComponent()
+        if DMatches(input,"[\s#]") then return ""
+    end if
     if Left(LCase(input),10) = "stremio://" then return "https://" + Mid(input,11)
     return input
 end function
 
 function DValidAddonLink(link as string) as boolean
-    return DMatches(link,"^https://[^/@?# :]+(?::[0-9]{1,5})?/[^?#\r\n]*/?manifest\.json(?:\?[^#\r\n]*)?$")
+    return DMatches(link,"^https://[^/@?# :]+(?::[0-9]{1,5})?/(?:[^?#\r\n]*/)?manifest\.json(?:\?[^#\r\n]*)?$")
 end function
 
 function DAddonResourceLink(manifest as string, resource as string) as string

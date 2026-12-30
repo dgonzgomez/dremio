@@ -18,18 +18,19 @@ double ratingLift(double rating, int? votes, double popularity) {
   return (rating - 7) * confidence;
 }
 
-// Prefer conservative series stems over matching arbitrary shared first words.
-final _series = RegExp(r'^(harry potter|fantastic beasts|star wars|the lord of the rings|the hobbit|mission: impossible|pirates of the caribbean|the hunger games|jurassic (?:park|world)|spider-man|the fast and the furious|fast & furious)(?:\b|$)');
-final _sequel = RegExp(r' (?:part |chapter )?(?:[2-9]|10|ii|iii|iv|v|vi|vii|viii|ix|x)$');
-String seriesKey(Meta m) {
-  final name = str(m, 'name').trim().toLowerCase();
-  final stem = _series.firstMatch(name)?.group(1) ?? name.split(': ').first.replaceFirst(_sequel, '');
-  return stem.isEmpty ? '' : 'series:$stem';
+// Catalog IDs can differ. Keep subtitles and sequel numbers in the fallback.
+final _spaces = RegExp(r'\s+');
+final _year = RegExp(r'^\d{4}');
+String releaseKey(Meta m) {
+  final name = str(m, 'name').trim().toLowerCase().replaceAll(_spaces, ' ');
+  final year = _year.stringMatch(str(m, 'releaseInfo')) ?? _year.stringMatch(str(m, 'year')) ?? '';
+  final type = str(m, 'type');
+  return name.isEmpty ? '' : 'title:$type:$year:$name';
 }
 
 void reserveTitle(Set<String> used, Meta m) {
   used.add(str(m, 'id'));
-  final key = seriesKey(m);
+  final key = releaseKey(m);
   if (key.isNotEmpty) used.add(key);
 }
 
@@ -38,7 +39,7 @@ Iterable<Meta> distinctPicks(Iterable<Meta> items, Set<String> used) sync* {
   for (final m in items) {
     final id = str(m, 'id');
     if (id.isEmpty || used.contains(id)) continue;
-    final key = seriesKey(m);
+    final key = releaseKey(m);
     if (key.isNotEmpty && !used.add(key)) continue;
     used.add(id);
     yield m;

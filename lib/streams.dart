@@ -111,6 +111,20 @@ String normalizeAddonLink(String input) {
     value = value.substring(1, value.length - 1).trim();
   }
   value = value.replaceAll(RegExp(r'[\r\n\t]'), '');
+  // Decode only Stremio Web's addon parameter, keeping inner URL escapes intact.
+  final wrapper = RegExp(r'^https://app\.strem\.io/(?:shell-v[\d.]+/)?#/addons/[^?#]*\?([^#]+)$', caseSensitive: false).firstMatch(value);
+  if (wrapper != null) {
+    final params = wrapper[1]!.split('&').where((p) => p.startsWith('addon=')).toList();
+    if (params.length != 1) return '';
+    try {
+      value = Uri.decodeComponent(params.single.substring(6));
+    } on FormatException {
+      return '';
+    } on ArgumentError {
+      return '';
+    }
+    if (RegExp(r'[\s#]').hasMatch(value)) return '';
+  }
   final uri = Uri.tryParse(value);
   return uri?.scheme == 'stremio' ? uri!.replace(scheme: 'https').toString() : value;
 }

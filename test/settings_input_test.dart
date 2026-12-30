@@ -51,6 +51,10 @@ void main() {
     expect(normalizeAddonLink('"https://addon.debridio.com/test-only/manifest.json"'), 'https://addon.debridio.com/test-only/manifest.json');
     expect(normalizeAddonLink('[Install](https://torrentio.strem.fun/test-only/manifest.json)'), 'https://torrentio.strem.fun/test-only/manifest.json');
     expect(normalizeAddonLink('https://torrentio.strem.fun/test-only/\nmanifest.json'), 'https://torrentio.strem.fun/test-only/manifest.json');
+    const wrapper = 'https://app.strem.io/shell-v4.4/#/addons/community/all?addon=';
+    expect(normalizeAddonLink('https://app.strem.io/shell-v4.4/#/addons/community/all?addon=https%3A%2F%2Faddon.debridio.com%2Ftest%2Bonly%3D%3D%2Fmanifest.json'), 'https://addon.debridio.com/test+only==/manifest.json');
+    expect(identifyAddon('$wrapper%ZZ'), isNull);
+    expect(identifyAddon('https://app.strem.io/shell-v4.4/#/addons/community/all?addon=https%3A%2F%2Faddon.debridio.com%2Ftest%2Bonly%3D%3D%2Fmanifest.json&addon=other'), isNull);
     const manifest = 'https://comet.example/config/manifest.json?token=test-only&option=a%2Fb';
     expect(identifyAddon(manifest, manifest: {'id': 'org.comet'})?.id, 'comet');
     final resource = Uri.parse(addonResourceLink(manifest, 'stream', 'series', 'tt123:1:2'));
@@ -59,7 +63,7 @@ void main() {
   });
 
   testWidgets('desktop clipboard shortcut and Enter connect the pasted manifest', (tester) async {
-    var clipboard = '<stremio://torrentio.strem.fun/test-only/manifest.json>';
+    var clipboard = 'https://app.strem.io/shell-v4.4/#/addons/community/all?addon=https%3A%2F%2Faddon.debridio.com%2Ftest%2Bonly%3D%3D%2Fmanifest.json';
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.getData') return {'text': clipboard};
       if (call.method == 'Clipboard.setData') clipboard = (call.arguments as Map)['text'] as String;
@@ -84,8 +88,8 @@ void main() {
       expect(field.focusNode!.hasFocus, isTrue);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await connectSettled(tester);
-      expect(requests.single.toString(), 'https://torrentio.strem.fun/test-only/manifest.json');
-      expect(Store.instance.connected('torrentio'), isTrue);
+      expect(requests.single.toString(), 'https://addon.debridio.com/test+only==/manifest.json');
+      expect(Store.instance.connected('debridio'), isTrue);
       expect(find.byKey(const ValueKey('add-addon')), findsNothing);
       await tester.pumpWidget(const SizedBox());
     }, () => client);

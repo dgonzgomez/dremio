@@ -127,25 +127,23 @@ function DFeaturedAudience(meta as object, context as object) as boolean
     return DRecPopularity(meta,context) >= .5#
 end function
 
-function DSeriesKey(meta as object) as string
+function DReleaseKey(meta as object) as string
     name = LCase(DText(DGet(meta,"name")).Trim())
     if name = "" then return ""
-    if m.franchisePattern = invalid
-        m.franchisePattern = CreateObject("roRegex","^(harry potter|fantastic beasts|star wars|the lord of the rings|the hobbit|mission: impossible|pirates of the caribbean|the hunger games|jurassic (park|world)|spider-man|the fast and the furious|fast & furious)(\b|$)","")
-        m.sequelPattern = CreateObject("roRegex"," (part |chapter )?([2-9]|10|ii|iii|iv|v|vi|vii|viii|ix|x)$","")
-    end if
-    parts = m.franchisePattern.Match(name)
-    if parts.Count() > 1 then return "series:" + parts[1]
-    separatorAt = Instr(1,name,": ")
-    if separatorAt > 1 then name = Left(name,separatorAt-1)
-    return "series:" + m.sequelPattern.Replace(name,"")
+    if m.titleSpaces = invalid then m.titleSpaces = CreateObject("roRegex","\s+","")
+    if m.titleYear = invalid then m.titleYear = CreateObject("roRegex","^[0-9]{4}$","")
+    name = m.titleSpaces.ReplaceAll(name," ")
+    year = Left(DText(DGet(meta,"releaseInfo")),4)
+    if not m.titleYear.IsMatch(year) then year = Left(DText(DGet(meta,"year")),4)
+    if not m.titleYear.IsMatch(year) then year = ""
+    return "title:" + DText(DGet(meta,"type")) + ":" + year + ":" + name
 end function
 
 function DDistinctPicks(items as object, used as object, count = 20 as integer, preserve = false as boolean) as object
     out = []
     for each meta in items
         if preserve or not used.DoesExist(meta.id)
-            key = DSeriesKey(meta)
+            key = DReleaseKey(meta)
             if preserve or key = "" or not used.DoesExist(key)
                 used[meta.id] = true
                 if key <> "" then used[key] = true

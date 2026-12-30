@@ -158,6 +158,7 @@ test('Roku recommendations, all hero selections, similar titles, and genre order
  await rm(testRoot,{recursive:true,force:true});
  const actual=JSON.parse(line.slice(7));
  const discovery=JSON.parse(out.split('\n').find(x=>x.startsWith('DISCOVERY:')).slice(10));
+ assert.deepEqual(discovery.genres,[['tt1','hero'],['remake','sequel']]);
  assert.deepEqual(discovery.featured,['proven']);
  assert.deepEqual(discovery.displayed,Array.from({length:100},(_,i)=>'id-'+i));
  const expected=JSON.parse(await readFile(path.join(root,'test/recommendation-expected.json'),'utf8'));
@@ -191,6 +192,7 @@ test('Roku search merges movie and show results by relevance and catalog rank', 
 
 test('Roku accepts clipboard link wrappers and preserves manifest query credentials for stream requests',()=>{
  assert.deepEqual(fixture.addonInputs,[
+  'https://addon.debridio.com/test+only==/manifest.json','',
   'https://torrentio.strem.fun/test-only/manifest.json',
   'https://addon.debridio.com/test-only/manifest.json',
   'https://torrentio.strem.fun/test-only/manifest.json'
