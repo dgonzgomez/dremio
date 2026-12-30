@@ -65,11 +65,18 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion("$version")]
 public static class FailedDremio { public static void Main() { Environment.Exit(23); } }
 "@
-    Add-Type -TypeDefinition $code -OutputAssembly (Join-Path $payload 'Dremio.exe') -OutputType WindowsApplication
+    $fixtureExe = Join-Path ([IO.Path]::GetTempPath()) ('Dremio-failed-' + [guid]::NewGuid() + '.exe')
+    try {
+      Add-Type -TypeDefinition $code -OutputAssembly $fixtureExe -OutputType WindowsApplication
+      [IO.File]::Copy($fixtureExe, (Join-Path $payload 'Dremio.exe'))
+    } finally { [IO.File]::Delete($fixtureExe) }
   }
   $zip = Join-Path $case 'update.zip'
   if ($mode -eq 'bad-zip') { [IO.File]::WriteAllText($zip, 'incomplete ZIP') }
-  else { [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $case 'payload'), $zip) }
+  else {
+    $zipRoot = if ($mode -eq 'root-success') { $payload } else { Join-Path $case 'payload' }
+    [IO.Compression.ZipFile]::CreateFromDirectory($zipRoot, $zip)
+  }
   $helperScript = Join-Path $case 'update.ps1'
   [IO.File]::WriteAllText($helperScript, $script, $utf8)
   $parent = Start-TestApp $target
@@ -93,7 +100,7 @@ public static class FailedDremio { public static void Main() { Environment.Exit(
       $parent.Kill(); $parent.WaitForExit(5000) | Out-Null
     }
     Assert ($helper.WaitForExit(120000)) 'Updater did not finish.'
-    if ($mode -eq 'success') {
+    if ($mode -in @('success', 'root-success')) {
       Assert (-not (Test-Path -LiteralPath $job.Error)) 'The valid bundle must install and reopen.'
       Assert (([IO.File]::ReadAllText((Join-Path $target 'update-marker.txt'))) -eq 'new') 'New files were not installed.'
     } elseif ($mode -eq 'launch-failure') {
@@ -111,8 +118,59 @@ public static class FailedDremio { public static void Main() { Environment.Exit(
     Stop-TestApp $target
   }
 }
+function Run-LegacyUpgrade {
+  # Exercise the helper shipped in 0.6.10 against this release's root-level bundle.
+  $oldDart = (& git show 'v0.6.10:lib/update.dart') -join "`n"
+  if ($LASTEXITCODE -ne 0 -or $oldDart -notmatch "(?s)const _windowsScript = r'''(.*?)'''") {
+    throw 'Could not read the updater from the published 0.6.10 tag.'
+  }
+  $oldScript = $Matches[1]
+  $case = Join-Path ([IO.Path]::GetTempPath()) ('Dremio-legacy-update-' + [guid]::NewGuid())
+  $target = Join-Path $case 'installed app'
+  $payload = Join-Path $case 'payload'
+  [IO.Directory]::CreateDirectory($target) | Out-Null
+  [IO.Directory]::CreateDirectory($payload) | Out-Null
+  Get-ChildItem -LiteralPath $Bundle -Force | Copy-Item -Destination $target -Recurse -Force
+  Get-ChildItem -LiteralPath $Bundle -Force | Copy-Item -Destination $payload -Recurse -Force
+  [IO.File]::WriteAllText((Join-Path $target 'update-marker.txt'), 'old')
+  [IO.File]::WriteAllText((Join-Path $payload 'update-marker.txt'), 'new')
+  $zip = Join-Path $case 'Dremio-windows-x64.zip'
+  [IO.Compression.ZipFile]::CreateFromDirectory($payload, $zip)
+  $helperScript = Join-Path $case 'legacy.ps1'
+  [IO.File]::WriteAllText($helperScript, $oldScript, $utf8)
+  $started = Join-Path $case 'started'
+  $log = Join-Path $case 'failure.log'
+  $parent = Start-TestApp $target
+  $helper = $null
+  function Q([string]$value) { return "'" + $value.Replace("'", "''") + "'" }
+  $command = '& ' + (Q $helperScript) + ' -ProcessId ' + $parent.Id + ' -Zip ' + (Q $zip) + ' -Target ' + (Q $target) + ' -Exe ' + (Q (Join-Path $target 'Dremio.exe')) + ' -Log ' + (Q $log) + ' -Started ' + (Q $started)
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+  try {
+    $helper = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) -PassThru -WindowStyle Hidden
+    Wait-For $started $helper
+    $parent.Kill(); $parent.WaitForExit(5000) | Out-Null
+    Assert ($helper.WaitForExit(120000)) 'The 0.6.10 updater did not finish.'
+    Assert (-not (Test-Path -LiteralPath $log)) 'The 0.6.10 updater reported a failure.'
+    Assert (([IO.File]::ReadAllText((Join-Path $target 'update-marker.txt'))) -eq 'new') 'The 0.6.10 updater did not install the new bundle.'
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $opened = $false
+    while ([DateTime]::UtcNow -lt $deadline -and -not $opened) {
+      $opened = @(Get-Process -Name Dremio -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $target 'Dremio.exe') -and $_.MainWindowHandle -ne [IntPtr]::Zero }).Count -gt 0
+      if (-not $opened) { Start-Sleep -Milliseconds 200 }
+    }
+    Assert $opened 'The 0.6.10 updater did not reopen the new app.'
+    Write-Output 'Published 0.6.10 updater installs and opens the new release.'
+  } finally {
+    if (-not $parent.HasExited) { $parent.Kill(); $parent.WaitForExit(5000) | Out-Null }
+    if ($null -ne $helper -and -not $helper.HasExited) { $helper.Kill(); $helper.WaitForExit(5000) | Out-Null }
+    Stop-TestApp $target
+    Remove-Item -LiteralPath $case -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
 try {
   Run-Case 'Broken ZIP keeps app open' 'bad-zip'
+  Run-Case 'Release ZIP updates and reopens' 'root-success'
   Run-Case 'Nested ZIP updates and reopens' 'success'
   Run-Case 'Failed launch restores previous version' 'launch-failure'
+  Run-LegacyUpgrade
 } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
