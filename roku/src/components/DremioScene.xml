@@ -1,0 +1,115 @@
+<?xml version='1.0' encoding='utf-8'?>
+<component name="DremioScene" extends="Scene">
+  <interface>
+    <field id="launchArgs" type="assocarray" alwaysNotify="true" onChange="onLaunch" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/storage.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/streams.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/network.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/random.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/catalog.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/recommendations.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/social.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/version.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/artwork.brs" />
+  <script type="text/brightscript" uri="DremioScene.brs" />
+  <children>
+    <Poster id="background" width="1280" height="720" loadWidth="1280" loadHeight="720" loadDisplayMode="scaleToZoom" />
+    <Poster uri="pkg:/images/hero-shade.png" width="1280" height="720" />
+    <Group id="page">
+      <Group id="pageFocusAnchor" />
+      <Group id="heroHeader">
+        <Label id="eyebrow" visible="false" translation="[120,48]" width="1020" height="30" color="0xbdff59ff">
+          <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="12" />
+        </Label>
+        <Label id="title" translation="[124,140]" width="800" height="68" color="0xf4f8f1ff">
+          <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="46" />
+        </Label>
+        <Label id="info" translation="[124,214]" width="650" height="30" color="0xcad5c9ff">
+          <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="13" />
+        </Label>
+        <Label id="description" translation="[124,254]" width="540" height="84" numLines="3" wrap="true" color="0xbcc8bcff" lineSpacing="5">
+          <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="15" />
+        </Label>
+        <ActionBar id="actions" focusOnly="true" translation="[124,360]" minWidth="140" maxWidth="260" visible="false" />
+        <ActionBar id="heroActions" focusOnly="true" iconOnly="true" primaryIndex="0" carousel="true" translation="[124,339]" minWidth="120" maxWidth="220" visible="false" />
+        <Group id="heroDots" translation="[124,408]" />
+      </Group>
+      <MediaRows id="rows" translation="[124,448]" itemComponentName="MediaItem" itemSize="[1163,328]" itemClippingRect="[0,-12,1163,744]" rowItemSize="[[144,270]]" rowItemSpacing="[[24,0]]" itemSpacing="[0,0]" numRows="2" showRowLabel="[true]" rowLabelOffset="[[7,12]]" rowLabelFont="font:SmallBoldSystemFont" rowFocusAnimationStyle="floatingFocus" focusXOffset="[0]" drawFocusFeedback="false" vertFocusAnimationStyle="fixedFocus" />
+      <Group id="profileHeader" visible="false">
+        <Poster id="profileAvatar" translation="[124,115]" width="84" height="84" loadDisplayMode="scaleToZoom" />
+        <Poster id="profileAvatarCover" uri="pkg:/images/avatar-cover.png" translation="[124,115]" width="84" height="84" />
+        <Label id="profileName" translation="[232,96]" width="900" height="48" color="0xf4f8f1ff"><Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="34" /></Label>
+        <Label id="profileInfo" translation="[232,154]" width="900" height="25" color="0x99ab9cff"><Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="14" /></Label>
+        <ActionBar id="profileAction" translation="[232,197]" minWidth="0" maxWidth="320" focusOnly="true" />
+      </Group>
+      <SettingsView id="settings" translation="[124,0]" visible="false" />
+      <Label id="status" visible="false" translation="[122,675]" width="1050" height="30" color="0x99ab9cff">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="13" />
+      </Label>
+      <MediaGrid id="grid" translation="[124,190]" itemComponentName="MediaItem" itemSize="[164,272]" itemSpacing="[0,0]" numColumns="6" numRows="3" drawFocusFeedback="false" vertFocusAnimationStyle="floatingFocus" visible="false" />
+      <ActionBar id="searchChip" leftPadding="14" rightPadding="20" iconGap="10" normalColor="0x121c15ff" focusColor="0xf4f8f1ff" translation="[124,104]" minWidth="84" maxWidth="740" buttonHeight="42" visible="false" />
+      <ActionBar id="seasonBar" translation="[124,482]" minWidth="100" maxWidth="130" buttonHeight="42" buttonGap="12" visible="false" />
+      <ActionBar id="detailBack" translation="[124,32]" iconOnly="true" buttonHeight="44" visible="false" />
+      <Label id="cast" translation="[124,475]" width="1032" height="20" color="0x99ab9cff" visible="false">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="13" />
+      </Label>
+    </Group>
+    <Group id="sidebar">
+      <Rectangle id="sideBackground" width="76" height="720" color="0x0b140eff" />
+      <Poster uri="pkg:/images/logo.png" translation="[27,21]" width="22" height="26" />
+      <Label id="brandTitle" vertAlign="center" translation="[64,18]" width="128" height="32" text="dremio" color="0xf4f8f1ff" visible="false">
+        <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="20" />
+      </Label>
+      <NavigationList id="nav" translation="[0,0]" />
+    </Group>
+    <Video id="video" width="1280" height="720" visible="false" enableUI="false" />
+    <Group id="playerHud" visible="false">
+      <Poster uri="pkg:/images/player-shade.png" width="1280" height="720" />
+      <Label id="playerTitle" translation="[48,572]" width="1184" height="28" color="0xf4f8f1ff">
+        <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="20" />
+      </Label>
+      <Label id="playerStatus" translation="[48,90]" width="1184" height="36" color="0xbdff59ff" visible="false">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="16" />
+      </Label>
+      <Label id="playerTime" translation="[1102,607]" width="130" height="28" color="0xf4f8f1ff">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="13" />
+      </Label>
+      <ActionBar id="playerButtons" translation="[48,650]" minWidth="120" maxWidth="190" iconOnly="true" buttonHeight="44" buttonGap="12" />
+      <PlayerTimeline id="playerTimeline" translation="[48,596]" />
+      <ActionBar id="playerBack" translation="[40,26]" iconOnly="true" buttonHeight="44" />
+    </Group>
+    <Timer id="hideControls" duration="10" repeat="false" />
+    <Timer id="saveTimer" duration="15" repeat="true" />
+    <Timer id="watchdog" duration="20" repeat="false" />
+    <Timer id="audioGuard" duration="8" repeat="false" />
+    <Timer id="heroTimer" duration="9" repeat="true" />
+    <Timer id="refreshTimer" duration="3600" repeat="true" />
+    <Label id="toast" translation="[260,640]" width="900" height="48" color="0xbdff59ff" visible="false">
+      <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="16" />
+    </Label>
+    <Timer id="toastTimer" duration="4" repeat="false" />
+    <Group id="loadingOverlay" translation="[618,338]" visible="false">
+      <Poster id="spinner" uri="pkg:/images/spinner.png" translation="[0,0]" width="44" height="44" scaleRotateCenter="[22,22]" />
+      <Label id="loadingLabel" visible="false" text="Buffering…" translation="[4,76]" width="116" height="26" horizAlign="center" color="0x99ab9cff">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="13" />
+      </Label>
+    </Group>
+    <Animation id="spinnerAnimation" duration=".9" repeat="true">
+      <FloatFieldInterpolator key="[0,1]" keyValue="[0,6.283185]" fieldToInterp="spinner.rotation" />
+    </Animation>
+    <SearchView id="searchView" visible="false" />
+    <Timer id="searchDelay" duration=".35" repeat="false" />
+    <Timer id="artworkPreload" duration=".22" repeat="false" />
+    <Timer id="detailPreload" duration=".7" repeat="false" />
+    <ChoiceSheet id="choiceSheet" visible="false" />
+    <Group id="launchCover">
+      <Poster uri="pkg:/images/splash.png" width="1280" height="720" loadWidth="1920" loadHeight="1080" />
+    </Group>
+    <Timer id="launchReady" duration=".08" repeat="false" />
+    <Animation id="launchFade" duration=".32">
+      <FloatFieldInterpolator key="[0,1]" keyValue="[1,0]" fieldToInterp="launchCover.opacity" />
+    </Animation>
+  </children>
+</component>

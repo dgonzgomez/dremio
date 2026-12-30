@@ -1,0 +1,17 @@
+{
+  "name": "dremio-roku",
+  "version": "7.0.0",
+  "private": true,
+  "description": "Native SceneGraph edition of Dremio",
+  "scripts": {
+    "check": "bsc --project bsconfig.json --create-package false --copy-to-staging false",
+    "build": "python3 tool/prepare.py && node tool/render_logo.mjs && bsc --project bsconfig.json && python3 tool/package.py",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "brighterscript": "0.70.4",
+    "brs": "0.45.0",
+    "jsqr": "^1.4.0"
+  }
+}

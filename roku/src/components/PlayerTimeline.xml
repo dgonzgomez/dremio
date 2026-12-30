@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="PlayerTimeline" extends="Group">
+  <interface>
+    <field id="fraction" type="float" value="0" onChange="paint" />
+    <field id="requestSeek" type="float" alwaysNotify="true" />
+    <field id="requestToggle" type="boolean" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="PlayerTimeline.brs" />
+  <children>
+    <Rectangle translation="[16,23]" width="1010" height="3" color="0x405249ff" />
+    <Rectangle id="fill" translation="[16,23]" width="0" height="3" color="0xbdff59ff" />
+    <Poster id="thumb" uri="pkg:/images/circle.png" translation="[10,18]" width="12" height="12" blendColor="0xbdff59ff" />
+  </children>
+</component>

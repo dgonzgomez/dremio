@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="NavigationList" extends="Group">
+  <interface>
+    <field id="content" type="node" onChange="buildItems" />
+    <field id="itemFocused" type="integer" value="2" onChange="syncFocus" />
+    <field id="itemSelected" type="integer" alwaysNotify="true" />
+    <field id="jumpToItem" alwaysNotify="true" type="integer" onChange="jumpItem" />
+    <field id="decades" type="boolean" value="false" onChange="buildItems" />
+    <function name="syncFocus" />
+  </interface>
+  <script type="text/brightscript" uri="NavigationList.brs" />
+</component>

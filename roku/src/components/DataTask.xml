@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="DataTask" extends="Task">
+  <interface>
+    <field id="job" type="assocarray" />
+    <field id="result" type="assocarray" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/storage.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/streams.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/network.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/artwork.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/random.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/catalog.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/recommendations.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/social.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/version.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/search.brs" />
+  <script type="text/brightscript" uri="DataTask.brs" />
+</component>

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'net.dart';
+import 'daily_shelf.dart';
 import 'store.dart';
 
 const cinemeta = 'https://v3-cinemeta.strem.io';
@@ -36,6 +37,14 @@ const _mdbLists = {
 class Catalog extends ChangeNotifier {
   static final instance = Catalog();
   final Map<String, List<Meta>> _catalogs = {};
+  Map<String, dynamic> _artworkAvailability = {};
+
+  bool hasArtwork(Meta m, {bool background = false}) {
+    final role = background ? 'background' : 'poster';
+    if (str(m, role).isEmpty) return false;
+    final known = _artworkAvailability[str(m, 'id')];
+    return known is! Map || known[role] != false;
+  }
   late Directory _dir;
   bool _refreshing = false;
   int _version = 0;
@@ -52,6 +61,8 @@ class Catalog extends ChangeNotifier {
         bundled['$type/top'] = await rootBundle.loadString('assets/${type == 'movie' ? 'movies' : 'series'}.json');
       } catch (_) {}
     }
+    bundled['movie/x-mexican-cinema'] = await rootBundle.loadString('assets/mexican-cinema.json');
+    _artworkAvailability = Map<String, dynamic>.from(jsonDecode(await rootBundle.loadString('assets/artwork-availability.json')) as Map);
     final dir = _dir.path, wanted = specs();
     _catalogs.addAll(await Isolate.run(() => _loadCatalogs(dir, wanted, bundled)));
     _version++;
@@ -86,6 +97,8 @@ class Catalog extends ChangeNotifier {
   List<Meta> _metas(dynamic list) => _metaList(list);
 
   List<Meta> catalog(String spec) => _catalogs[spec] ?? const [];
+
+  List<Meta> mexicanCinema() => dailyCinemaShelf(playable(catalog('movie/x-mexican-cinema')).where(hasArtwork));
 
   Future<void> refresh({bool force = false}) async {
     if (_refreshing) return;
@@ -366,7 +379,7 @@ class Catalog extends ChangeNotifier {
     final value = <String, double>{};
     final out = <Meta>[];
     for (final m in pool) {
-      if (_store.saved(m) || _store.watched(m) || rating(m) < floor || !known(m) || theatrical(m)) continue;
+      if (!hasArtwork(m) || !hasArtwork(m, background: true) || _store.saved(m) || _store.watched(m) || rating(m) < floor || !known(m) || theatrical(m)) continue;
       final id = str(m, 'id');
       value[id] = (rating(m) - 7) * 1.1 + popularity(m) * 1.3 + (released(m) >= year - 1 ? 0.5 : 0) + (peak > 0 ? 2.5 * (_store.affinity(m) / peak).clamp(0, 1) : 0) + jitter(id + salt) * 0.6;
       out.add(m);
@@ -382,7 +395,7 @@ class Catalog extends ChangeNotifier {
     final out = <Meta>[];
     for (final m in pool(str(meta, 'type'))) {
       final other = str(m, 'id');
-      if (other == id || rating(m) < 6.5 || theatrical(m)) continue;
+      if (!hasArtwork(m) || !hasArtwork(m, background: true) || other == id || rating(m) < 6.5 || theatrical(m)) continue;
       final shared = genres(m).where(want.contains).length;
       if (shared == 0) continue;
       value[other] = shared / want.length * 3 + (rating(m) - 7) + popularity(m) + jitter(other + id) * 0.4;
@@ -392,7 +405,7 @@ class Catalog extends ChangeNotifier {
     return out.take(count).toList();
   }
 
-  static List<Meta> wide(List<Meta> list, Set<String> skip, int count) => list.where((m) => str(m, 'background').isNotEmpty && !skip.contains(str(m, 'id'))).take(count).toList();
+  static List<Meta> wide(List<Meta> list, Set<String> skip, int count) => list.where((m) => Catalog.instance.hasArtwork(m) && Catalog.instance.hasArtwork(m, background: true) && !skip.contains(str(m, 'id'))).take(count).toList();
 
   List<Meta> heroes(String? type) {
     final home = mix(wide(ranked(pool('movie'), 'heroHome', 7.3), {}, 3), wide(ranked(pool('series'), 'heroHome', 7.3), {}, 2));

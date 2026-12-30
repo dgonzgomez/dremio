@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="MediaRows" extends="RowList">
+  <interface>
+    <field id="cursor" type="intarray" />
+    <field id="targetPosition" type="intarray" alwaysNotify="true" onChange="applyTarget" />
+    <field id="picked" type="intarray" alwaysNotify="true" />
+    <field id="requestSidebar" type="boolean" alwaysNotify="true" />
+    <field id="requestHeader" type="boolean" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/navigation.brs" />
+  <script type="text/brightscript" uri="MediaRows.brs" />
+</component>

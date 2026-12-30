@@ -184,6 +184,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Resume'), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail-back')), findsOneWidget);
     expect(find.text('The Beginning'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
