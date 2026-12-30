@@ -263,7 +263,11 @@ function Copy-File([string]$from, [string]$to) {
   [IO.File]::Copy($from, $to, $true)
 }
 function Start-Dremio([string]$path) {
-  $process = Start-Process -FilePath $path -WorkingDirectory ([IO.Path]::GetDirectoryName($path)) -PassThru
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = $path
+  $start.WorkingDirectory = [IO.Path]::GetDirectoryName($path)
+  $start.UseShellExecute = $false
+  $process = [Diagnostics.Process]::Start($start)
   $deadline = [DateTime]::UtcNow.AddSeconds(45)
   while ([DateTime]::UtcNow -lt $deadline) {
     $process.Refresh()

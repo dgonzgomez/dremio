@@ -1,4 +1,4 @@
-param([string]$Bundle = 'build/windows/x64/runner/Release')
+﻿param([string]$Bundle = 'build/windows/x64/runner/Release')
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this check on Windows.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -6,7 +6,7 @@ $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Bundle 'Dremio.exe')).ProductVersion
 if ($version -notmatch '^(\d+\.\d+\.\d+)') { throw 'Missing app version.' }
 $version = $Matches[1]
-$root = Join-Path ([IO.Path]::GetTempPath()) ("Dremio updater's [checks] " + [guid]::NewGuid())
+$root = Join-Path ([IO.Path]::GetTempPath()) ("Dremio updater's ü [checks] " + [guid]::NewGuid())
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $dart = Get-Content -LiteralPath 'lib/update.dart' -Raw
 if ($dart -notmatch "(?s)const _windowsScript = r'''(.*?)'''") { throw 'Missing updater helper.' }
@@ -16,7 +16,11 @@ function Assert([bool]$ok, [string]$message) { if (-not $ok) { throw $message } 
 function Wait-For([string]$path, [Diagnostics.Process]$helper) {
   $deadline = [DateTime]::UtcNow.AddSeconds(90)
   while (-not (Test-Path -LiteralPath $path)) {
-    if ($helper.HasExited) { throw "Updater exited before writing $path" }
+    if ($helper.HasExited) {
+      $errorFile = Join-Path ([IO.Path]::GetDirectoryName($path)) 'error.txt'
+      $reason = if (Test-Path -LiteralPath $errorFile) { [IO.File]::ReadAllText($errorFile) } else { 'No error file.' }
+      throw "Updater exited before writing ${path}: $reason"
+    }
     if ([DateTime]::UtcNow -ge $deadline) { $helper.Kill(); throw "Timed out waiting for $path" }
     Start-Sleep -Milliseconds 100
   }
@@ -27,7 +31,11 @@ function Stop-TestApp([string]$target) {
   }
 }
 function Start-TestApp([string]$target) {
-  $app = Start-Process -FilePath (Join-Path $target 'Dremio.exe') -WorkingDirectory $target -PassThru
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = Join-Path $target 'Dremio.exe'
+  $start.WorkingDirectory = $target
+  $start.UseShellExecute = $false
+  $app = [Diagnostics.Process]::Start($start)
   $deadline = [DateTime]::UtcNow.AddSeconds(45)
   while ([DateTime]::UtcNow -lt $deadline) {
     $app.Refresh()
