@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="ChoiceItem" extends="Group">
+  <interface>
+    <field id="itemContent" type="node" onChange="paint" />
+    <field id="focusPercent" type="float" onChange="paint" />
+    <field id="listHasFocus" type="boolean" onChange="paint" />
+  </interface>
+  <script type="text/brightscript" uri="ChoiceItem.brs" />
+  <children>
+    <Rectangle id="focus" width="592" height="48" color="0x202d23ff" opacity="0" />
+    <Poster id="check" uri="pkg:/images/check.png" width="18" height="18" translation="[6,15]" blendColor="0xbdff59ff" visible="false" />
+    <Label id="name" translation="[32,0]" width="552" height="48" wrap="true" numLines="2" vertAlign="center" color="0xf4f8f1ff">
+      <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="14" />
+    </Label>
+  </children>
+</component>

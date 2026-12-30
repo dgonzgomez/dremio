@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/release-*']
   workflow_dispatch:
 
 permissions:
@@ -47,6 +47,11 @@ jobs:
           if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
       - run: flutter pub get
       - run: flutter build windows --release
+      - name: Check update version and handoff
+        run: flutter test test/update_check_test.dart test/windows_update_command_test.dart
+      - name: Check Windows update and recovery
+        shell: powershell
+        run: ./test/windows_updater_integration.ps1
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dremio-windows-x64.zip
@@ -122,9 +127,35 @@ jobs:
           name: Dremio-android-arm
           path: Dremio-android-arm.apk
 
+  roku:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: roku/package-lock.json
+      - name: Install Roku build tools
+        working-directory: roku
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test native Roku logic
+        working-directory: roku
+        run: npm test
+      - name: Compile and package Roku app
+        working-directory: roku
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dremio-roku
+          path: |
+            roku/dist/Dremio-roku.zip
+            roku/dist/Dremio-roku.zip.sha256
+          if-no-files-found: error
+
   release:
-    needs: [version, windows, macos, android]
-    if: needs.version.outputs.release == 'true'
+    needs: [version, windows, macos, android, roku]
+    if: github.ref == 'refs/heads/main' && needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,7 +174,7 @@ jobs:
             $0 == h { on = 1; next }
             on && /^#{2,3} / { exit }
             on { print }
-          ' README.md > notes.md
+          ' CHANGELOG.md > notes.md
           if ! grep -q '[^[:space:]]' notes.md; then
             git fetch --tags --quiet
             previous=$(git describe --tags --abbrev=0 2>/dev/null || true)

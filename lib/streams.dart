@@ -88,7 +88,7 @@ class Source {
 
   bool accepts(String link) {
     final uri = Uri.tryParse(link.trim());
-    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty && !uri.hasFragment && (host == null || uri.host.toLowerCase() == host) && uri.path.endsWith('/manifest.json') && !uri.hasQuery;
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty && !uri.hasFragment && (host == null || uri.host.toLowerCase() == host) && uri.path.endsWith('/manifest.json');
   }
 }
 
@@ -102,9 +102,23 @@ Source sourceById(String id) => sources.firstWhere((s) => s.id == id, orElse: ()
 
 /// Stremio's install links and ordinary manifest URLs use the same HTTPS endpoint.
 String normalizeAddonLink(String input) {
-  final value = input.trim();
+  var value = input.trim();
+  final markdown = RegExp(r'^\[[^\]]*\]\(([^\s]+)\)$').firstMatch(value);
+  if (markdown != null) value = markdown.group(1)!;
+  if (value.length >= 2 && ((value.startsWith('<') && value.endsWith('>')) ||
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))) {
+    value = value.substring(1, value.length - 1).trim();
+  }
+  value = value.replaceAll(RegExp(r'[\r\n\t]'), '');
   final uri = Uri.tryParse(value);
   return uri?.scheme == 'stremio' ? uri!.replace(scheme: 'https').toString() : value;
+}
+
+String addonResourceLink(String manifest, String resource, String type, String id) {
+  final uri = Uri.parse(manifest);
+  final base = uri.pathSegments.take(uri.pathSegments.length - 1);
+  return uri.replace(pathSegments: [...base, resource, type, '$id.json']).toString();
 }
 
 /// Known hosts identify Debridio/Torrentio; self-hosted Comet identifies itself in its manifest.
@@ -132,7 +146,7 @@ class AddonError implements Exception {
 Future<({Source source, String link})> inspectAddon(String input) async {
   final link = normalizeAddonLink(input);
   if (!sourceById('comet').accepts(link)) {
-    throw const AddonError('Paste a Torrentio, Comet, or Debridio manifest link.');
+    throw const AddonError('Use the manifest URL ending in /manifest.json, starting with https:// or stremio://.');
   }
   final manifest = await getJson(link);
   if (manifest is! Map || !streamManifest(manifest)) {
@@ -152,8 +166,7 @@ Future<List<StreamChoice>> resolveStreams(String type, String video) async {
   for (final id in order) {
     try {
       final manifest = Store.instance.sourceLink(id);
-      final base = manifest.substring(0, manifest.lastIndexOf('/'));
-      final response = await getJson('$base/stream/${Uri.encodeComponent(type)}/${Uri.encodeComponent(video)}.json', timeout: const Duration(seconds: 40));
+      final response = await getJson(addonResourceLink(manifest, 'stream', type, video), timeout: const Duration(seconds: 40));
       final found = selectStreams(response is Map ? response['streams'] : null, Store.instance.resolution, hdr: Store.instance.hdr, dataSaver: Store.instance.dataSaver);
       if (found.isNotEmpty) return found;
       failure = null;

@@ -1,0 +1,14 @@
+{
+  "rootDir": "src",
+  "files": [
+    "**/*"
+  ],
+  "outFile": "dist/Dremio-roku.zip",
+  "stagingDir": ".staging",
+  "createPackage": true,
+  "autoImportComponentScript": false,
+  "sourceMap": false,
+  "diagnosticFilters": [
+    "**/node_modules/**/*"
+  ]
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="MediaGrid" extends="MarkupGrid">
+  <interface>
+    <field id="cursor" type="integer" />
+    <field id="targetIndex" type="integer" alwaysNotify="true" onChange="applyTarget" />
+    <field id="picked" type="integer" alwaysNotify="true" />
+    <field id="requestSidebar" type="boolean" alwaysNotify="true" />
+    <field id="requestHeader" type="boolean" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/navigation.brs" />
+  <script type="text/brightscript" uri="MediaGrid.brs" />
+</component>

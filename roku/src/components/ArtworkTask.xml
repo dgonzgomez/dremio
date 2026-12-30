@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="ArtworkTask" extends="Task">
+  <interface>
+    <field id="request" type="array" alwaysNotify="true" />
+    <field id="check" type="string" alwaysNotify="true" />
+    <field id="stats" type="assocarray" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/artwork.brs" />
+  <script type="text/brightscript" uri="ArtworkTask.brs" />
+</component>

@@ -135,6 +135,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     if (event.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
     final from = FocusManager.instance.primaryFocus;
+    if (addonFocus.hasFocus || from?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return KeyEventResult.ignored;
     final at = from?.context;
     if (from == null || at == null) return KeyEventResult.ignored;
     if (contentScope.hasFocus) {
@@ -182,7 +183,7 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------- add-ons
 
   void editAddon() {
-    if (checking) return;
+    if (checking || addonEditing) return;
     setState(() {
       feedback = '';
       addonEditing = true;
@@ -202,9 +203,40 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-  Future<void> saveAddon() async {
-    if (checking || link.text.trim().isEmpty) return;
-    final input = link.text;
+  KeyEventResult _addonKeys(FocusNode _, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        (event.logicalKey != LogicalKeyboardKey.enter && event.logicalKey != LogicalKeyboardKey.numpadEnter) ||
+        HardwareKeyboard.instance.isAltPressed || HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final composing = link.value.composing;
+    if (composing.isValid && !composing.isCollapsed) return KeyEventResult.ignored;
+    saveAddon();
+    return KeyEventResult.handled;
+  }
+
+  Future<void> pasteAddon() async {
+    if (checking) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || checking || !addonEditing) return;
+    final value = data?.text ?? '';
+    if (value.trim().isEmpty) {
+      setState(() => feedback = 'The clipboard has no text to paste.');
+      return;
+    }
+    link.value = TextEditingValue(text: value, selection: TextSelection.collapsed(offset: value.length));
+    setState(() => feedback = '');
+    addonFocus.requestFocus();
+  }
+
+  Future<void> saveAddon([String? submitted]) async {
+    if (checking) return;
+    final input = submitted?.trim().isNotEmpty == true ? submitted! : link.text;
+    if (input.trim().isEmpty) {
+      setState(() => feedback = 'Enter an add-on link.');
+      addonFocus.requestFocus();
+      return;
+    }
     setState(() {
       checking = true;
       feedback = 'Connecting…';
@@ -315,21 +347,26 @@ class _SettingsPageState extends State<SettingsPage> {
     child: Row(
       children: [
         Expanded(
-          child: TextField(
-            key: const ValueKey('add-addon'),
-            controller: link,
-            focusNode: addonFocus,
-            autofocus: true,
-            enabled: !checking,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.done,
-            cursorColor: green,
-            style: text(14),
-            decoration: InputDecoration.collapsed(hintText: 'Add-on link', hintStyle: text(14, color: muted)),
-            onSubmitted: (_) => saveAddon(),
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _addonKeys,
+            child: TextField(
+              key: const ValueKey('add-addon'),
+              controller: link,
+              focusNode: addonFocus,
+              autofocus: true,
+              enabled: !checking,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.done,
+              cursorColor: green,
+              style: text(14),
+              decoration: InputDecoration.collapsed(hintText: 'Add-on link', hintStyle: text(14, color: muted)),
+              onSubmitted: saveAddon,
+            ),
           ),
         ),
         const SizedBox(width: 10),
@@ -340,6 +377,10 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: green))),
           )
         else ...[
+          if (desktop) ...[
+            Pill(icon: Icons.content_paste_rounded, tooltip: 'Paste add-on link', height: 44, onTap: pasteAddon),
+            const SizedBox(width: 6),
+          ],
           Pill(icon: Icons.check_rounded, tooltip: 'Connect add-on', primary: true, height: 44, onTap: saveAddon),
           const SizedBox(width: 6),
           Pill(icon: Icons.close_rounded, tooltip: 'Cancel add-on', height: 44, onTap: closeAddon),
@@ -800,7 +841,14 @@ class _SettingsPageState extends State<SettingsPage> {
                           });
                         }
                       },
-                      onTap: () => categoryFocus[s]!.focusInDirection(TraversalDirection.right),
+                      onTap: () {
+                        if (addonEditing && section != s) closeAddon();
+                        setState(() { section = s; lbEditing = null; });
+                        categoryFocus[s]!.requestFocus();
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted && section == s) categoryFocus[s]!.focusInDirection(TraversalDirection.right);
+                        });
+                      },
                     ),
                 ],
               ),

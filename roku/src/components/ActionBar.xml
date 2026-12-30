@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="ActionBar" extends="Group">
+  <interface>
+    <field id="buttons" type="array" onChange="buildButtons" />
+    <field id="buttonSelected" type="integer" alwaysNotify="true" />
+    <field id="buttonFocused" type="integer" value="0" />
+    <field id="focusButton" type="integer" onChange="setButton" />
+    <field id="minWidth" type="float" value="120" />
+    <field id="maxWidth" type="float" value="220" />
+    <field id="iconOnly" type="boolean" value="false" />
+    <field id="icons" type="array" />
+    <field id="primaryIndex" type="integer" value="-1" />
+    <field id="buttonHeight" type="float" value="46" />
+    <field id="buttonGap" type="float" value="14" />
+    <field id="lastButtonX" type="float" value="-1" />
+    <field id="carousel" type="boolean" value="false" />
+    <field id="leftPadding" type="float" value="22" />
+    <field id="rightPadding" type="float" value="22" />
+    <field id="iconGap" type="float" value="8" />
+    <field id="normalColor" type="color" value="0x202b23cc" />
+    <field id="focusColor" type="color" value="0xd5ff91ff" />
+    <field id="focusOnly" type="boolean" value="false" />
+    <field id="requestNext" type="boolean" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="ActionBar.brs" />
+</component>

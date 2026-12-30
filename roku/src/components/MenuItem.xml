@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<component name="MenuItem" extends="Group">
+  <interface>
+    <field id="itemContent" type="node" onChange="showContent" />
+    <field id="focusPercent" type="float" onChange="showFocus" />
+    <field id="listHasFocus" type="boolean" onChange="showFocus" />
+  </interface>
+  <script type="text/brightscript" uri="MenuItem.brs" />
+  <children>
+    <Poster id="focus" uri="pkg:/images/nav-open.png" width="188" height="34" opacity="0" />
+    <Rectangle id="selected" width="3" height="16" translation="[0,9]" color="0xbdff59ff" visible="false" />
+    <Poster id="icon" width="20" height="20" translation="[16,7]" />
+    <Poster id="avatarCover" uri="pkg:/images/avatar-nav-cover.png" width="30" height="30" translation="[11,2]" visible="false" />
+    <Label id="title" width="136" height="34" translation="[52,0]" color="0xf4f8f1ff" vertAlign="center">
+      <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="14" />
+    </Label>
+    <Label id="decadeBadge" width="52" height="34" vertAlign="center" horizAlign="center" visible="false">
+      <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="14" />
+    </Label>
+  </children>
+</component>

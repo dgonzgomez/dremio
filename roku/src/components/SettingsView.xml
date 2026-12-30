@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="SettingsView" extends="Group">
+  <interface>
+    <field id="sections" type="array" onChange="build" />
+    <field id="feedback" type="string" onChange="build" />
+    <field id="action" type="string" alwaysNotify="true" />
+    <field id="requestSidebar" type="boolean" alwaysNotify="true" />
+    <function name="focusCurrent" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="SettingsView.brs" />
+  <children>
+    <Group clippingRect="[0,0,1156,720]">
+      <Group id="content">
+        <Label translation="[0,110]" width="1032" height="42" text="Settings" color="0xf4f8f1ff">
+          <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="34" />
+        </Label>
+        <Group id="sections" />
+      </Group>
+    </Group>
+  </children>
+</component>

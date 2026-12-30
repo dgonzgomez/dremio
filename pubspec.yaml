@@ -1,7 +1,7 @@
 name: dremio
 description: "Dremio for Mac, Windows and Fire TV."
 publish_to: 'none'
-version: 0.6.10+23
+version: 7.0.0+24
 
 environment:
   sdk: ^3.12.2
@@ -35,6 +35,8 @@ flutter:
   assets:
     - assets/movies.json
     - assets/series.json
+    - assets/mexican-cinema.json
+    - assets/artwork-availability.json
     - assets/dremio-mark.svg
 
 flutter_launcher_icons:

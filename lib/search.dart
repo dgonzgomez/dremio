@@ -448,10 +448,26 @@ class _SearchPageState extends State<SearchPage> {
               AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 curve: Curves.easeOutCubic,
-                width: tucked ? 46 : panel,
-                child: tucked ? _strip() : _keyboard(keySize, gap),
+                key: const ValueKey('search-keyboard-panel'),
+                width: tucked ? 0 : panel,
+                child: ClipRect(
+                  child: IgnorePointer(
+                    ignoring: tucked,
+                    child: ExcludeFocus(
+                      excluding: tucked,
+                      child: ExcludeSemantics(
+                        excluding: tucked,
+                        child: TickerMode(enabled: !tucked, child: _keyboard(keySize, gap)),
+                      ),
+                    ),
+                  ),
+                ),
               ),
-              SizedBox(width: wide ? 36 : 26),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                width: tucked ? 0 : (wide ? 36 : 26),
+              ),
               Expanded(
                 child: ClipRect(
                   child: Actions(
@@ -471,27 +487,6 @@ class _SearchPageState extends State<SearchPage> {
       ),
     );
   }
-
-  Widget _strip() => GestureDetector(
-    onTap: _focusKey,
-    child: Container(
-      height: MediaQuery.sizeOf(context).height - 60,
-      decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(23)),
-      padding: const EdgeInsets.only(top: 14),
-      child: Column(
-        children: [
-          const Icon(Icons.search, size: 18, color: muted),
-          const SizedBox(height: 10),
-          Expanded(
-            child: RotatedBox(
-              quarterTurns: 3,
-              child: Text(query, maxLines: 1, overflow: TextOverflow.ellipsis, style: text(12, color: muted, spacing: .4)),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
 
   Widget _keyboard(double keySize, double gap) {
     final keys = rows;

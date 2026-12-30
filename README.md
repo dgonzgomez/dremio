@@ -96,6 +96,20 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 ## What's new
 
+### 7.0.0
+
+- New Settings: an overview of tiles shows the state of your add-ons, playback preferences, player, Letterboxd, updates and storage. Picking a tile opens its options as cards beside a category list; Back returns to the overview. Categories work with a mouse or remote, including before an add-on is connected.
+- Add-ons are cards with Make default, Replace link and Remove. One Add button recognizes Torrentio, Comet and Debridio links, including stremio:// install links. Fixed pasting and pressing Enter on Windows; there is also a Paste button. Quoted links and links with configuration in the query are accepted without losing it.
+- Search: an on-screen keyboard with letters, numbers, symbols and recent searches, plus live results and All / Movies / Series filters. Moving into the results now hides the keyboard completely so posters get the space; Left or Back brings it back with your search intact.
+- Player: a smaller overlay with a slim timeline and one row of controls. Audio & Subtitles share a side panel, and the source picker shows quality, file details, size, languages and availability. Switching sources keeps your place. Dialogue boost is available from the volume control.
+- Seeking speeds up with repeated presses or a held remote button, with a preview of where you'll land. Fixed long seeks getting stuck loading and saved-position resumes falling into a slower playback mode.
+- Skip Intro uses video chapters or community timestamps. Next Episode offers to continue when the credits start, and Settings lets you turn either feature off. Continue Watching keeps each show's episode and progress.
+- Sidebar and rows: returning from the sidebar restores your place, picking a page closes it, and the remote stops at the top, bottom and ends of rows instead of jumping somewhere else. Poster focus and button highlights follow the selected item.
+- Letterboxd and Orbit: link a public profile, see your diary and favorites, follow friends' recent watches and ratings, and explore a blend with each friend. Movie pages can open Letterboxd to log a film; TVs show a QR code.
+- Lookback covers the 1940s through the 2010s, with each decade's featured films, highest rated, genres and years, reshuffled daily. Movies also has Mexican Cinema: 20 daily picks from a 236-film collection.
+- Native Roku edition: Dremio now has a sideloadable Roku build in the same repository, with Search, Lookback, Orbit, profiles and playback. Show details load seasons before optional descriptions, artwork is cached in the background, and Home fetches movies and series together. Recommendation ranking is checked against Flutter with the same inputs, and featured picks wait for usable poster and banner artwork. Visual matching and device testing are still ongoing.
+- Windows updates: the updater prepares and checks the download before closing Dremio, then reopens it after installation. If the new app fails to start, it restores the previous files. Improved handling of folder names with spaces, apostrophes and non-English characters. Update checks also fall back to the public release page when GitHub's API limit is reached.
+
 ### 0.6.10
 
 - Checking for updates no longer fails with "Couldn't reach GitHub" when GitHub's hourly limit for your internet connection has been used up: the app falls back to the public release page, which has no limit. If both fail, the message says why.
@@ -209,3 +223,8 @@ Builds need several GB of temporary space (Gradle and Xcode caches). If a build 
 
 - Update button in Settings that checks GitHub releases and installs the new version.
 - Volume slider, scroll-wheel volume, online subtitles when a source has none.
+
+
+## Roku TV / Roku player
+
+The native Roku edition lives in [`roku/`](roku/README.md). Build and sideload `Dremio-roku.zip` through Roku Developer Mode; Android APKs do not run on Roku. This version is under active device and interface testing, so it is not yet declared at full verified parity with the Flutter app. See the Roku README for installation, controls, and playback differences.

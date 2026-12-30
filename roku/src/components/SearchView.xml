@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="SearchView" extends="Group">
+  <interface>
+    <field id="collapsed" type="boolean" onChange="showQuery" />
+    <field id="query" type="string" onChange="showQuery" />
+    <field id="changed" type="string" alwaysNotify="true" />
+    <field id="submit" type="boolean" alwaysNotify="true" />
+    <field id="requestResults" type="boolean" alwaysNotify="true" />
+    <field id="requestSidebar" type="boolean" alwaysNotify="true" />
+    <function name="focusKeyboard" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="SearchView.brs" />
+  <children>
+    <Label id="heading" text="Search" translation="[124,68]" width="340" height="50" color="0xf4f8f1ff"><Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="34" /></Label>
+    <Group id="keys" translation="[124,160]" />
+    <Label id="empty" text="Movies and series" translation="[504,80]" width="640" height="28" color="0x99ab9cff"><Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="15" /></Label>
+  </children>
+</component>

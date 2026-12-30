@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="QRCode" extends="Group">
+  <interface><field id="value" type="string" onChange="renderCode" /></interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/qrcode.brs" />
+  <script type="text/brightscript" uri="QRCode.brs" />
+</component>

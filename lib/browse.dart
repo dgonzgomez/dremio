@@ -666,6 +666,7 @@ class _BrowseViewState extends State<BrowseView> {
         shelf('New Releases', c('$type$fresh')),
         shelf(type == 'movie' ? 'Certified Fresh' : 'Best New Shows', decent(c('$type/x-fresh'))),
         shelf('Top Rated', c('$type/imdbRating')),
+        if (type == 'movie') shelf('Mexican Cinema', catalog.mexicanCinema()),
         for (final s in services) shelf('On ${s[1]}', decent(c('$type/x-${s[0]}'))),
       ],
       for (final g in catalog.genreRows(type, type == null ? 2 : 4)) shelf(g, type == null ? mix(c('movie/top/genre=$g'), c('series/top/genre=$g')) : c('$type/top/genre=$g')),
@@ -763,7 +764,7 @@ class _LookbackViewState extends State<LookbackView> {
       final shelves = [
         shelf('Best of the ${d}s', all.where((m) => !lead.contains(str(m, 'id')))),
         shelf('Highest Rated', rated),
-        if (d == 2000 || d == 2010) shelf('Party Comedy', dailyPartyComedies(all, d)),
+        if (d == 2000 || d == 2010) shelf('Teen Comedies', dailyPartyComedies(all, d)),
         shelf('Family', all.where(familyMovie), family: true),
         for (final g in topGenres) shelf(g, all.where((m) => genres(m).contains(g))),
         for (var y = d; y < d + 10; y++) shelf('$y', year(y)),
@@ -882,6 +883,7 @@ class _HeroBannerState extends State<HeroBanner> {
         actions: [
           Pill(
             icon: Icons.play_arrow_rounded,
+            focusOnly: true,
             primary: true,
             focusNode: playFocus,
             autofocus: true,
@@ -894,7 +896,7 @@ class _HeroBannerState extends State<HeroBanner> {
             onTap: () => str(m, 'type') == 'series' ? openDetail(context, m) : play(context, m, str(m, 'id')),
           ),
           const SizedBox(width: 14),
-          Pill(icon: Icons.info_outline_rounded, tooltip: 'More info', onKey: (e) => _edge(e, LogicalKeyboardKey.arrowRight, 1), onTap: () => openDetail(context, m)),
+          Pill(icon: Icons.info_outline_rounded, focusOnly: true, tooltip: 'More info', onKey: (e) => _edge(e, LogicalKeyboardKey.arrowRight, 1), onTap: () => openDetail(context, m)),
         ],
         footer: many
             ? Row(

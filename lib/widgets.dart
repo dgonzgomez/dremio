@@ -14,7 +14,7 @@ import 'theme.dart';
 
 /// Focus or hover lifts the child like a hovering UFO: slight scale, gentle bob, soft green underglow.
 class Lift extends StatefulWidget {
-  const Lift({super.key, required this.builder, this.onTap, this.onKey, this.focusNode, this.autofocus = false, this.glow = false, this.scale = 1.045, this.onFocus});
+  const Lift({super.key, required this.builder, this.onTap, this.onKey, this.focusNode, this.autofocus = false, this.glow = false, this.scale = 1.045, this.onFocus, this.focusOnHover = false});
   final Widget Function(BuildContext context, bool active) builder;
   final VoidCallback? onTap;
   final KeyEventResult Function(KeyEvent event)? onKey;
@@ -22,6 +22,7 @@ class Lift extends StatefulWidget {
   final bool autofocus, glow;
   final double scale;
   final ValueChanged<bool>? onFocus;
+  final bool focusOnHover;
 
   @override
   State<Lift> createState() => _LiftState();
@@ -30,7 +31,7 @@ class Lift extends StatefulWidget {
 class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
   late final AnimationController _bob = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
   bool _focused = false, _hovered = false;
-  bool get _active => _focused || _hovered;
+  bool get _active => widget.focusOnHover ? _focused : _focused || _hovered;
 
   void _update() {
     // The bob would keep a TV redrawing every frame for as long as anything has focus, so the TV just lifts.
@@ -72,9 +73,10 @@ class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
         }
         return KeyEventResult.ignored;
       },
-      child: MouseRegion(
+      child: Builder(builder: (focusContext) => MouseRegion(
         cursor: widget.onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
         onEnter: (_) {
+          if (widget.focusOnHover) Focus.of(focusContext).requestFocus();
           _hovered = true;
           _update();
         },
@@ -121,7 +123,7 @@ class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }
@@ -182,7 +184,7 @@ class UfoSpotlight extends CustomPainter {
 }
 
 class Pill extends StatelessWidget {
-  const Pill({super.key, this.label, this.icon, this.primary = false, required this.onTap, this.focusNode, this.autofocus = false, this.onKey, this.tooltip, this.height = 46});
+  const Pill({super.key, this.label, this.icon, this.primary = false, required this.onTap, this.focusNode, this.autofocus = false, this.onKey, this.tooltip, this.height = 46, this.focusOnly = false});
   final String? label;
   final IconData? icon;
   final bool primary, autofocus;
@@ -191,6 +193,7 @@ class Pill extends StatelessWidget {
   final KeyEventResult Function(KeyEvent event)? onKey;
   final String? tooltip;
   final double height;
+  final bool focusOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -199,14 +202,16 @@ class Pill extends StatelessWidget {
       focusNode: focusNode,
       autofocus: autofocus,
       onKey: onKey,
+      focusOnHover: focusOnly,
       builder: (context, active) {
-        final fg = active || primary ? ink : white;
+        final emphasized = active || (primary && !focusOnly);
+        final fg = emphasized ? ink : white;
         return AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           height: height,
           width: label == null ? height : null,
           padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 22),
-          decoration: BoxDecoration(color: active ? const Color(0xffd5ff91) : (primary ? green : const Color(0xcc202b23)), borderRadius: BorderRadius.circular(height / 2)),
+          decoration: BoxDecoration(color: active ? const Color(0xffd5ff91) : (primary && !focusOnly ? green : const Color(0xcc202b23)), borderRadius: BorderRadius.circular(height / 2)),
           child: Row(
             mainAxisSize: label == null ? MainAxisSize.max : MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,

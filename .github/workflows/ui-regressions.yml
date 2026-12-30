@@ -1,0 +1,45 @@
+name: UI regressions
+
+on:
+  pull_request:
+    paths: ['lib/**', 'test/**', 'pubspec.yaml', 'pubspec.lock', 'roku/**', '.github/workflows/ui-regressions.yml']
+  push:
+    branches: [main, 'codex/release-*']
+    paths: ['lib/**', 'test/**', 'pubspec.yaml', 'pubspec.lock', 'roku/**', '.github/workflows/ui-regressions.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter:
+    name: Input and navigation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.2
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze lib/settings.dart lib/settings_widgets.dart lib/streams.dart lib/search.dart test/settings_input_test.dart test/search_collapse_test.dart
+      - run: flutter test --no-pub test/streams_test.dart test/source_picker_test.dart test/settings_input_test.dart test/settings_addons_test.dart test/search_collapse_test.dart test/search_keyboard_test.dart test/sidebar_navigation_test.dart
+
+  roku:
+    name: Roku logic and compiler
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: roku/package-lock.json
+      - run: npm ci --prefix roku
+      - run: npm test --prefix roku
+      - run: npm run check --prefix roku

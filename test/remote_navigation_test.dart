@@ -12,6 +12,27 @@ Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
 }
 
 void main() {
+  testWidgets('detail remote visits back, play, then episode controls', (tester) async {
+    final back = FocusNode(), play = FocusNode(), episode = FocusNode();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: RemoteDetailList(
+      hero: SizedBox(height: 300, child: Stack(children: [
+        Positioned(top: 20, left: 80, child: Focus(focusNode: back, child: const Text('Back'))),
+        Positioned(top: 240, left: 80, child: Focus(focusNode: play, autofocus: true, child: const Text('Play'))),
+      ])),
+      body: SizedBox(height: 300, child: Center(child: Focus(focusNode: episode, child: const Text('Episode')))),
+    ))));
+    await tester.pump();
+    expect(play.hasPrimaryFocus, isTrue);
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    expect(back.hasPrimaryFocus, isTrue);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    expect(play.hasPrimaryFocus, isTrue);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    expect(episode.hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    back.dispose(); play.dispose(); episode.dispose();
+  });
+
   testWidgets('deep shelf navigation returns through every row to the hero', (
     tester,
   ) async {

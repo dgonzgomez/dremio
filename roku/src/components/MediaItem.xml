@@ -1,0 +1,47 @@
+<?xml version='1.0' encoding='utf-8'?>
+<component name="MediaItem" extends="Group">
+  <interface>
+    <field id="itemContent" type="node" onChange="showContent" />
+    <field id="focusPercent" type="float" onChange="showFocus" />
+    <field id="rowFocusPercent" type="float" onChange="showFocus" />
+    <field id="gridHasFocus" type="boolean" onChange="showFocus" />
+    <field id="rowListHasFocus" type="boolean" onChange="showFocus" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/source/lib/common.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/artwork.brs" />
+  <script type="text/brightscript" uri="MediaItem.brs" />
+  <children>
+    <Group id="cardVisual" translation="[7,10]" scaleRotateCenter="[75,111]">
+    <Group id="floatVisual">
+      <Poster id="glow" uri="pkg:/images/glow.png" width="160" height="32" translation="[-8,204]" opacity="0" />
+      <Poster id="outline" uri="pkg:/images/outline.png" width="156" height="226" opacity="0" translation="[-6,-6]" />
+      <MaskGroup id="mask" maskUri="pkg:/images/poster-mask.png" maskSize="[225,333]">
+        <Rectangle id="posterBackground" width="144" height="214" color="0x17251bff" />
+        <Poster id="poster" width="144" height="214" loadWidth="288" loadHeight="428" loadDisplayMode="scaleToZoom" />
+        <Rectangle id="progressBg" width="144" height="4" color="0x070c09b0" translation="[0,210]" visible="false" />
+        <Rectangle id="progress" width="0" height="4" color="0xbdff59ff" translation="[0,210]" />
+        <Label id="saved" width="26" height="26" translation="[112,5]" text="✓" color="0xbdff59ff" visible="false">
+          <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="18" />
+        </Label>
+        <Label id="badge" width="140" height="26" translation="[4,4]" color="0xbdff59ff">
+          <Font role="font" uri="pkg:/fonts/Roboto-Medium.ttf" size="12" />
+        </Label>
+      </MaskGroup>
+      <Label id="overview" width="240" height="40" translation="[0,172]" wrap="true" numLines="2" color="0x99ab9cff" visible="false">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="12" />
+      </Label>
+      <Poster id="noteAvatar" width="16" height="16" visible="false" />
+      <Poster id="noteAvatarCover" uri="pkg:/images/avatar-cover.png" width="16" height="16" visible="false" />
+      <Label id="note" width="150" height="20" wrap="false" color="0x99ab9cff">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="11" />
+      </Label>
+      <Label id="name" width="146" height="24" translation="[0,224]" wrap="false" color="0xf4f8f1ff">
+        <Font role="font" uri="pkg:/fonts/Roboto-Regular.ttf" size="13" />
+      </Label>
+    </Group>
+    </Group>
+    <Animation id="floatAnimation" duration="3" repeat="true">
+      <Vector2DFieldInterpolator key="[0,.5,1]" keyValue="[[0,-2],[0,-5],[0,-2]]" fieldToInterp="floatVisual.translation" />
+    </Animation>
+  </children>
+</component>
