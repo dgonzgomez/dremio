@@ -1,5 +1,11 @@
 # What’s new
 
+### 7.0.1
+
+- Featured picks now need at least 5,000 votes when a count is available. When it isn't, they need a strong showing in Popular, Trending or This Week. A high IMDb score on its own no longer gets a title onto the Home, Movies or Series banner.
+- More variety across rows. Each page skips titles you've already seen higher up, including the banner, and looks further down each list to fill the gaps. Lookback also stops repeating films to pad short rows.
+- Recognized franchises like Harry Potter get one recommendation per page. Continue Watching still shows every title you're in the middle of, and you can find the rest of a series in Search.
+
 ### 7.0.0
 
 - New Settings: an overview of tiles shows the state of your add-ons, playback preferences, player, Letterboxd, updates and storage. Picking a tile opens its options as cards beside a category list; Back returns to the overview. Categories work with a mouse or remote, including before an add-on is connected.

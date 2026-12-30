@@ -7,6 +7,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'artwork_cache.dart';
 import 'catalog.dart';
+import 'discovery.dart';
 import 'letterboxd.dart';
 import 'lookback.dart';
 import 'remote_navigation.dart';
@@ -617,9 +618,9 @@ class _BrowseViewState extends State<BrowseView> {
       );
     }
     final heroes = catalog.heroes(type);
-    if (heroes.isEmpty) heroes.add(pool.first);
-    final lead = heroes.map((m) => str(m, 'id')).toSet();
-    final recommended = catalog.ranked(pool, 'picks${widget.page}').where((m) => !lead.contains(str(m, 'id'))).toList();
+    final used = <String>{};
+    for (final hero in heroes) { reserveTitle(used, hero); }
+    final recommended = catalog.ranked(pool, 'picks${widget.page}');
     final fresh = '/year/genre=${catalog.year}';
     final c = catalog.catalog;
     final mix = Catalog.mix;
@@ -630,7 +631,11 @@ class _BrowseViewState extends State<BrowseView> {
     }
 
     Widget shelf(String title, List<Meta> items, {bool filter = true, bool continueWatching = false}) {
-      final visible = (filter ? catalog.playable(items) : items).take(20).toList();
+      final candidates = filter ? catalog.playable(items) : items;
+      final visible = (continueWatching ? candidates : distinctPicks(candidates, used)).take(20).toList();
+      if (continueWatching) {
+        for (final m in visible) { reserveTitle(used, m); }
+      }
       return visible.isEmpty
           ? const SizedBox.shrink()
           : Shelf(
@@ -674,10 +679,10 @@ class _BrowseViewState extends State<BrowseView> {
     ];
 
     return RemoteBrowseList(
-      hero: HeroBanner(items: heroes, key: ValueKey('hero${widget.page}')),
+      hero: heroes.isEmpty ? const SizedBox(height: 80) : HeroBanner(items: heroes, key: ValueKey('hero${widget.page}')),
       shelves: rows.whereType<Shelf>().toList(),
       shelfExtras: rows.whereType<Shelf>().map((row) => row.continueWatching ? 20.0 : 0.0).toList(),
-      heroExtent: (MediaQuery.sizeOf(context).height * .64).clamp(440.0, 720.0),
+      heroExtent: heroes.isEmpty ? 80 : (MediaQuery.sizeOf(context).height * .64).clamp(440.0, 720.0),
       shelfExtent: shelfRowExtent(context),
     );
   }
@@ -748,11 +753,11 @@ class _LookbackViewState extends State<LookbackView> {
         if (mounted) setState(() {});
       }
 
-      // Each row prefers titles no earlier row has shown, topping up with repeats only when short.
-      final used = <String>{...lead};
+      final used = <String>{};
+      for (final hero in heroes) { reserveTitle(used, hero); }
       Shelf shelf(String title, Iterable<Meta> items, {bool family = false}) {
         final fresh = lookbackRow(items, used, family: family);
-        used.addAll(fresh.map((m) => str(m, 'id')));
+        for (final m in fresh) { reserveTitle(used, m); }
         return Shelf(title: title, items: fresh, filter: false, onOpen: open);
       }
 
@@ -773,7 +778,7 @@ class _LookbackViewState extends State<LookbackView> {
         hero: HeroBanner(items: heroes, key: ValueKey('hero-lookback-$d')),
         shelves: shelves,
         shelfExtras: [for (final _ in shelves) 0.0],
-        heroExtent: (MediaQuery.sizeOf(context).height * .64).clamp(440.0, 720.0),
+        heroExtent: heroes.isEmpty ? 80 : (MediaQuery.sizeOf(context).height * .64).clamp(440.0, 720.0),
         shelfExtent: shelfRowExtent(context),
       );
     },
@@ -873,6 +878,7 @@ class _HeroBannerState extends State<HeroBanner> {
 
   @override
   Widget build(BuildContext context) {
+    if (index >= widget.items.length) index = 0;
     final m = widget.items[index];
     final many = widget.items.length > 1;
     return MouseRegion(

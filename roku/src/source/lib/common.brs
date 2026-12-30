@@ -66,6 +66,12 @@ function DMeta(raw as dynamic, kind = "movie" as string) as object
         value = DText(DGet(raw, key))
         if value <> "" then out[key] = value
     end for
+    for each key in ["imdbVotes","imdb_votes","numVotes","vote_count","votes"]
+        if raw.DoesExist(key)
+            countText = DText(raw[key]).Replace(",","")
+            if DMatches(countText,"^[0-9]+$") then out.imdbVotes = Val(countText) : exit for
+        end if
+    end for
     out.genres = DList(DGet(raw, "genres", DGet(raw, "genre", [])))
     return out
 end function

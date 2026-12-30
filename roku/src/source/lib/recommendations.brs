@@ -38,13 +38,15 @@ end function
 
 function DRecContext(catalogs as object, clock = invalid as dynamic) as object
     if clock = invalid then clock = DRecClock()
-    context = {known:{},popular:{},streaming:{},released:{},year:clock.year,day:clock.day,now:clock.now}
+    context = {votes:{},known:{},popular:{},streaming:{},released:{},year:clock.year,day:clock.day,now:clock.now}
     for each spec in catalogs
         service = false
         for each key in ["/x-nfx","/x-amp","/x-dnp","/x-hbm","/x-atp"]
             if Right(spec,Len(key)) = key then service = true
         end for
         for each meta in catalogs[spec]
+            votes = DGet(meta,"imdbVotes")
+            if votes <> invalid and DNum(votes) > DGet(context.votes,meta.id,-1) then context.votes[meta.id] = DNum(votes)
             if Instr(1,spec,"/year/") = 0 then context.known[meta.id] = true
             if service then context.streaming[meta.id] = true
             released = DText(DGet(meta,"released"))
@@ -113,11 +115,44 @@ function DRecJitter(key as string, context as object) as double
     return value
 end function
 
-function DRecWide(items as object, skip as object, count as integer) as object
+function DRatingLift(meta as object, rating as double, context as object) as double
+    votes = DGet(context.votes,meta.id,-1)
+    if votes >= 0 then return (rating - 7) * votes / (votes + 5000.0#)
+    return (rating - 7) * (.2# + .6# * DRecPopularity(meta,context))
+end function
+
+function DFeaturedAudience(meta as object, context as object) as boolean
+    votes = DGet(context.votes,meta.id,-1)
+    if votes >= 0 then return votes >= 5000
+    return DRecPopularity(meta,context) >= .5#
+end function
+
+function DSeriesKey(meta as object) as string
+    name = LCase(DText(DGet(meta,"name")).Trim())
+    if name = "" then return ""
+    if m.franchisePattern = invalid
+        m.franchisePattern = CreateObject("roRegex","^(harry potter|fantastic beasts|star wars|the lord of the rings|the hobbit|mission: impossible|pirates of the caribbean|the hunger games|jurassic (park|world)|spider-man|the fast and the furious|fast & furious)(\b|$)","")
+        m.sequelPattern = CreateObject("roRegex"," (part |chapter )?([2-9]|10|ii|iii|iv|v|vi|vii|viii|ix|x)$","")
+    end if
+    parts = m.franchisePattern.Match(name)
+    if parts.Count() > 1 then return "series:" + parts[1]
+    separatorAt = Instr(1,name,": ")
+    if separatorAt > 1 then name = Left(name,separatorAt-1)
+    return "series:" + m.sequelPattern.Replace(name,"")
+end function
+
+function DDistinctPicks(items as object, used as object, count = 20 as integer, preserve = false as boolean) as object
     out = []
     for each meta in items
-        if DHasArtwork(meta) and DHasArtwork(meta,"background") and not skip.DoesExist(meta.id) then out.Push(meta)
-        if out.Count() >= count then exit for
+        if preserve or not used.DoesExist(meta.id)
+            key = DSeriesKey(meta)
+            if preserve or key = "" or not used.DoesExist(key)
+                used[meta.id] = true
+                if key <> "" then used[key] = true
+                out.Push(meta)
+                if out.Count() >= count then exit for
+            end if
+        end if
     end for
     return out
 end function
@@ -127,12 +162,18 @@ function DRecommendationHeroes(pool as object, state as object, page as string, 
     for each meta in pool
         if DGet(meta,"type") = "series" then series.Push(meta) else movies.Push(meta)
     end for
-    home = DMix(DRecWide(DRanked(movies,state,"heroHome",7.3,context),{},3),DRecWide(DRanked(series,state,"heroHome",7.3,context),{},2))
-    if page = "Home" then return home
-    skip = {}
-    for each meta in home : skip[meta.id] = true : end for
-    if page = "Movies" then return DRecWide(DRanked(movies,state,"heromovie",7.3,context),skip,5)
-    return DRecWide(DRanked(series,state,"heroseries",7.3,context),skip,5)
+    used = {}
+    films = DDistinctPicks(DRanked(movies,state,"heroHome",7.3,context),used,3)
+    shows = DDistinctPicks(DRanked(series,state,"heroHome",7.3,context),used,2)
+    if page = "Home" then return DMix(films,shows)
+    if page = "Movies"
+        candidates = DRanked(movies,state,"heromovie",7.3,context)
+    else
+        candidates = DRanked(series,state,"heroseries",7.3,context)
+    end if
+    picks = DDistinctPicks(candidates,used,5)
+    if picks.Count() = 0 then return DDistinctPicks(candidates,{},5)
+    return picks
 end function
 
 function DRecommendationGenres(kind as string, state as object, context as object, count as integer) as object

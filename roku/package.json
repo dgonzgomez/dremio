@@ -1,6 +1,6 @@
 {
   "name": "dremio-roku",
-  "version": "7.0.0",
+  "version": "7.0.1",
   "private": true,
   "description": "Native SceneGraph edition of Dremio",
   "scripts": {

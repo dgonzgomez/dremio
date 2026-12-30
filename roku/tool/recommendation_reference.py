@@ -48,6 +48,7 @@ class Catalog {
   static late Catalog instance;
   final Profile _store; final Map clock;
   final Map<String,List<Meta>> _catalogs={};
+  final _votes = <String,int>{};
   final Set<String> _known={},_streamingIds={};
   final Map<String,DateTime> _released={};
   int _indexed=-1, _version=1, _popularAt=-1;
@@ -71,6 +72,8 @@ void main(List<String> args) {
 '''
 with tempfile.TemporaryDirectory(prefix='dremio-reference-') as directory:
     path = pathlib.Path(directory)/'reference.dart'
+    policy = (root.parent/'lib/discovery.dart').read_text().split("import 'store.dart';",1)[1]
+    harness = "import 'dart:math';\n" + harness.replace('class Profile {', policy+'\nclass Profile {')
     path.write_text(harness + methods + '\n' + tail)
     # Constants precede Catalog but may follow imports/helpers.
     path.write_text(path.read_text().replace('class Profile {', constants + '\nclass Profile {'))

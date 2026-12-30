@@ -27,7 +27,7 @@ function DRanked(items as object, state as object, salt as string, floor = 7.0 a
     end for
     for each meta in items
         rating = DNum(DGet(meta,"imdbRating"))
-        if DHasArtwork(meta) and DHasArtwork(meta,"background") and rating >= floor and context.known.DoesExist(meta.id) and not DTheatrical(meta,state,context) and not state.saved.DoesExist(meta.id) and not state.history.DoesExist(meta.id)
+        if (Left(salt,4) <> "hero" or DFeaturedAudience(meta,context)) and DHasArtwork(meta) and DHasArtwork(meta,"background") and rating >= floor and context.known.DoesExist(meta.id) and not DTheatrical(meta,state,context) and not state.saved.DoesExist(meta.id) and not state.history.DoesExist(meta.id)
             affinity = 0
             for each genre in DList(DGet(meta,"genres",[])) : affinity += DGet(state.genres,genre,0) : end for
             weight = 0.0#
@@ -35,7 +35,7 @@ function DRanked(items as object, state as object, salt as string, floor = 7.0 a
             year = Val(Left(DText(DGet(meta,"releaseInfo",DGet(meta,"year"))),4)) : fresh = 0.0#
             if year >= context.year - 1 then fresh = .5#
             scored = DMerge({},meta)
-            scored.score = (rating - 7) * 1.1# + DRecPopularity(meta,context) * 1.3# + fresh + weight + DRecJitter(meta.id + salt,context) * .6#
+            scored.score = DRatingLift(meta,rating,context) * 1.1# + DRecPopularity(meta,context) * 1.3# + fresh + weight + DRecJitter(meta.id + salt,context) * .6#
             out.Push(scored)
         end if
     end for
@@ -58,12 +58,12 @@ function DSimilar(meta as object, pool as object, state = invalid as dynamic, co
             end for
             if shared > 0
                 candidate = DMerge({},candidate)
-                candidate.score = shared / (1.0# * genres.Count()) * 3 + (rating - 7) + DRecPopularity(candidate,context) + DRecJitter(candidate.id + meta.id,context) * .4#
+                candidate.score = shared / (1.0# * genres.Count()) * 3 + DRatingLift(candidate,rating,context) + DRecPopularity(candidate,context) + DRecJitter(candidate.id + meta.id,context) * .4#
                 out.Push(candidate)
             end if
         end if
     end for
-    return DTake(DSort(out,"score"),20)
+    return DDistinctPicks(DSort(out,"score"),{})
 end function
 
 function DRow(title as string, items as object, limit = 20 as integer) as object
@@ -108,9 +108,9 @@ function DBrowsePageValue(rows as object) as object
     end for
     updated = []
     for each row in rows
-        if row.title = "For you" then updated.Push(DRow("For you",picks)) else updated.Push(row)
+        if row.title = "For you" then updated.Push({title:"For you",items:picks}) else updated.Push(row)
     end for
-    return {rows:DCombineRows(updated,page),pool:pool,heroes:heroes,context:context,catalogDelta:m.catalogDeltas}
+    return {rows:DCombineRows(updated,page,heroes),pool:pool,heroes:heroes,context:context,catalogDelta:m.catalogDeltas}
 end function
 
 sub DPublishPage(rows as object, pool as object)
@@ -145,7 +145,7 @@ function DInitialBrowseRows(page as string, state as object, pool as object, con
         for each meta in DRanked(pool,state,"picks" + page,7.0,context)
             if not skip.DoesExist(meta.id) then recommended.Push(meta)
         end for
-        rows.Push(DRow("For you",recommended))
+        rows.Push({title:"For you",items:recommended})
     else
         rows.Push(DRow("For you",[]))
     end if
@@ -155,12 +155,12 @@ function DInitialBrowseRows(page as string, state as object, pool as object, con
             if meta.type = kind then top.Push(meta)
         end for
         top = DVisible(top, state) : label = DBrowseLabel(kind)
-        rows.Push(DRow("Popular " + label, top))
+        rows.Push({title:"Popular " + label,items:top})
     end for
     if page = "Movies"
         raw = ParseJson(ReadAsciiFile("pkg:/data/mexican-cinema.json"))
         mexican = DVisible(DNormalized(DList(DGet(raw,"metas",[])),"movie"),state)
-        if mexican.Count() > 0 then rows.Push(DRow("Mexican Cinema",DDailyShelf(mexican)))
+        if mexican.Count() > 0 then rows.Push({title:"Mexican Cinema",items:DDailyShelf(mexican,0,mexican.Count())})
     end if
     return rows
 end function
@@ -204,7 +204,7 @@ function DPage(page as string, state as object, fresh = true as boolean) as obje
             for each kind in kinds
                 raw = DCatalog(kind + "/" + spec[0]) : DRememberCatalog(kind + "/" + spec[0],raw)
                 items = DVisible(raw,state) : pool.Append(items)
-                if items.Count() > 0 then rows.Push(DRow(spec[1] + " · " + DBrowseLabel(kind), items))
+                if items.Count() > 0 then rows.Push({title:spec[1] + " · " + DBrowseLabel(kind), items:items})
             end for
             DPublishPage(rows, pool)
         end for
@@ -219,7 +219,7 @@ function DPage(page as string, state as object, fresh = true as boolean) as obje
                 end for
                 if show
                     items = DVisible(raw,state) : pool.Append(items)
-                    if items.Count() > 0 then rows.Push(DRow(genre + " · " + DBrowseLabel(kind),items))
+                    if items.Count() > 0 then rows.Push({title:genre + " · " + DBrowseLabel(kind), items:items})
                 end if
             end for
         end for
@@ -227,7 +227,7 @@ function DPage(page as string, state as object, fresh = true as boolean) as obje
             for each kind in kinds
                 raw = DCatalog(kind + "/x-" + service[0]) : DRememberCatalog(kind + "/x-" + service[0],raw)
                 items = DVisible(raw,state) : pool.Append(items)
-                if items.Count() > 0 then rows.Push(DRow(service[1] + " · " + DBrowseLabel(kind), items))
+                if items.Count() > 0 then rows.Push({title:service[1] + " · " + DBrowseLabel(kind), items:items})
             end for
             DPublishPage(rows, pool)
         end for
@@ -270,7 +270,7 @@ function DLookback(start as integer, state = invalid as dynamic) as object
         if heroes.Count() = 5 then exit for
     end for
     if heroes.Count() = 0 and all.Count() > 0 then heroes.Push(all[0]) : lead[all[0].id] = true
-    used = DMerge({},lead) : rows = [] : best = []
+    used = {} : reserved = DDistinctPicks(DList(heroes),used) : rows = [] : best = []
     for each meta in all
         if not lead.DoesExist(meta.id) then best.Push(meta)
     end for
@@ -347,14 +347,7 @@ function DFamily(meta as object) as boolean
 end function
 
 function DLookbackRow(items as object, used as object, family = false as boolean) as object
-    fresh = [] : repeated = []
-    for each meta in DUnique(items)
-        if used.DoesExist(meta.id) then repeated.Push(meta) else fresh.Push(meta)
-    end for
-    for each meta in repeated
-        if fresh.Count() >= 10 then exit for
-        fresh.Push(meta)
-    end for
+    fresh = DDistinctPicks(items,DMerge({},used),items.Count())
     adults = [] : kids = []
     for each meta in fresh
         if DFamily(meta) and not family then kids.Push(meta) else adults.Push(meta)
@@ -368,8 +361,7 @@ function DLookbackRow(items as object, used as object, family = false as boolean
     while out.Count() < 20 and kids.Count() > 0 and out.Count() < adults.Count() + 2
         out.Push(kids.Shift())
     end while
-    for each meta in out : used[meta.id] = true : end for
-    return out
+    return DDistinctPicks(out,used)
 end function
 
 function DMix(a as object, b as object) as object
@@ -382,7 +374,7 @@ function DMix(a as object, b as object) as object
     return DUnique(out)
 end function
 
-function DCombineRows(rows as object, page as string) as object
+function DCombineRows(rows as object, page as string, heroes = invalid as dynamic) as object
     if page <> "Home" and page <> "Movies" and page <> "Series" then return rows
     grouped = {} : order = []
     for each row in rows
@@ -396,14 +388,15 @@ function DCombineRows(rows as object, page as string) as object
     labels = {"Continue watching": "Continue Watching", "For you": "Recommended for You", "Trending": "Trending Today", "Popular movies": "Popular Movies", "Popular series": "Popular Series", "This week": "This Week", "New releases": "New Releases", "Fresh picks": "Fresh Picks", "Highest rated": "Top Rated", "Netflix": "On Netflix", "Prime Video": "On Prime Video", "Disney+": "On Disney+", "HBO Max": "On HBO Max", "Apple TV+": "On Apple TV+"}
     if page <> "Home" then labels["For you"] = "Recommended"
     wanted = ["Continue watching", "For you", "Trending", "Popular movies", "Popular series", "This week", "New releases", "Fresh picks", "Highest rated", "Mexican Cinema", "Netflix", "Prime Video", "Disney+", "HBO Max", "Apple TV+"]
-    out = [] : included = {}
+    used = {} : out = []
+    reserved = DDistinctPicks(DList(heroes),used)
+    wanted.Append(order)
     for each key in wanted
         if grouped.DoesExist(key)
-            out.Push(DRow(DGet(labels, key, key), grouped[key])) : included[key] = true
+            picks = DDistinctPicks(grouped[key],used,20,key = "Continue watching")
+            if picks.Count() > 0 then out.Push({title:DGet(labels,key,key),items:picks})
+            grouped.Delete(key)
         end if
-    end for
-    for each key in order
-        if not included.DoesExist(key) then out.Push(DRow(key, grouped[key]))
     end for
     return out
 end function
