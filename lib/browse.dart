@@ -530,7 +530,7 @@ class _RailItemState extends State<_RailItem> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             height: compact ? 34 : 48,
-            decoration: BoxDecoration(color: lit ? const Color(0x24bdff59) : Colors.transparent, borderRadius: BorderRadius.circular(14)),
+            decoration: BoxDecoration(color: lit ? const Color(0x14bdff59) : Colors.transparent, borderRadius: BorderRadius.circular(14)),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: Stack(
@@ -552,15 +552,7 @@ class _RailItemState extends State<_RailItem> {
                       ),
                     ),
                   ),
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: AnimatedOpacity(
-                        opacity: lit ? 1 : 0,
-                        duration: const Duration(milliseconds: 220),
-                        child: const CustomPaint(painter: UfoSpotlight()),
-                      ),
-                    ),
-                  ),
+                  GlassHighlight(active: lit, rail: true),
                   OverflowBox(
                     alignment: Alignment.centerLeft,
                     minWidth: 0,

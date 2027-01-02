@@ -378,7 +378,6 @@ class _EpisodeCard extends StatelessWidget {
       width: width,
       child: Lift(
         scale: 1.03,
-        glow: true,
         onTap: onPlay,
         builder: (context, active) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -386,6 +385,7 @@ class _EpisodeCard extends StatelessWidget {
             AspectRatio(
               aspectRatio: 16 / 9,
               child: Stack(
+                clipBehavior: Clip.none,
                 fit: StackFit.expand,
                 children: [
                   Artwork(thumb, width: width),
@@ -406,6 +406,7 @@ class _EpisodeCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                  GlassHighlight(active: active),
                 ],
               ),
             ),

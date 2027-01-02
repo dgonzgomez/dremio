@@ -12,14 +12,14 @@ import 'remote_navigation.dart';
 import 'store.dart';
 import 'theme.dart';
 
-/// Focus or hover lifts the child like a hovering UFO: slight scale, gentle bob, soft green underglow.
+/// Focus or hover lifts the child like a hovering UFO: slight scale, gentle bob.
 class Lift extends StatefulWidget {
-  const Lift({super.key, required this.builder, this.onTap, this.onKey, this.focusNode, this.autofocus = false, this.glow = false, this.scale = 1.045, this.onFocus, this.focusOnHover = false});
+  const Lift({super.key, required this.builder, this.onTap, this.onKey, this.focusNode, this.autofocus = false, this.scale = 1.045, this.onFocus, this.focusOnHover = false});
   final Widget Function(BuildContext context, bool active) builder;
   final VoidCallback? onTap;
   final KeyEventResult Function(KeyEvent event)? onKey;
   final FocusNode? focusNode;
-  final bool autofocus, glow;
+  final bool autofocus;
   final double scale;
   final ValueChanged<bool>? onFocus;
   final bool focusOnHover;
@@ -93,34 +93,7 @@ class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
               offset: Offset(0, _active ? -2 - 3 * Curves.easeInOut.transform(_bob.value) : 0),
               child: AnimatedScale(scale: _active ? widget.scale : 1, duration: const Duration(milliseconds: 190), child: child),
             ),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                if (widget.glow)
-                  Positioned(
-                    left: -8,
-                    right: -8,
-                    bottom: -10,
-                    height: 22,
-                    child: AnimatedOpacity(
-                      opacity: _active ? 1 : 0,
-                      duration: const Duration(milliseconds: 190),
-                      child: const CustomPaint(painter: _UfoGlow()),
-                    ),
-                  ),
-                widget.builder(context, _active),
-                if (widget.glow)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: AnimatedOpacity(
-                        opacity: _hovered ? 1 : 0,
-                        duration: const Duration(milliseconds: 220),
-                        child: const CustomPaint(painter: UfoSpotlight()),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            child: widget.builder(context, _active),
           ),
         ),
       )),
@@ -128,59 +101,78 @@ class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
   }
 }
 
-/// A flattened green radial glow, like light under a hovering saucer.
-class _UfoGlow extends CustomPainter {
-  const _UfoGlow();
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero), radius = size.width * .46;
-    canvas.translate(center.dx, center.dy);
-    canvas.scale(1, size.height / (radius * 2));
-    canvas.drawCircle(
-      Offset.zero,
-      radius,
-      Paint()..shader = const RadialGradient(colors: [Color(0x90bdff59), Color(0x28bdff59), Color(0x00bdff59)], stops: [0, .45, 1]).createShader(Rect.fromCircle(center: Offset.zero, radius: radius)),
-    );
-  }
+/// Keep the reflection on the artwork, independent of title and caption height.
+class GlassHighlight extends StatelessWidget {
+  const GlassHighlight({super.key, required this.active, this.rail = false});
+  final bool active, rail;
 
   @override
-  bool shouldRepaint(_UfoGlow oldDelegate) => false;
+  Widget build(BuildContext context) => Positioned.fill(
+    child: IgnorePointer(
+      child: AnimatedOpacity(
+        opacity: active ? 1 : 0,
+        duration: const Duration(milliseconds: 155),
+        child: CustomPaint(painter: UfoSpotlight(rail: rail)),
+      ),
+    ),
+  );
 }
 
-/// A beam shining down from a saucer above: narrow and bright at the top, spreading and fading toward the bottom.
+/// Thin specular edges. No backdrop sampling, blur filter or animation loop.
 class UfoSpotlight extends CustomPainter {
-  const UfoSpotlight();
+  const UfoSpotlight({this.rail = false});
+  final bool rail;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height, top = w * .12;
-    final beam = Path()
-      ..moveTo(w / 2 - top, 0)
-      ..lineTo(w / 2 + top, 0)
-      ..lineTo(w, h * .92)
-      ..lineTo(0, h * .92)
-      ..close();
-    canvas.drawPath(
-      beam,
-      Paint()
-        ..blendMode = BlendMode.screen
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x66e9ffc8), Color(0x26bdff59), Color(0x00bdff59)],
-          stops: [0, .4, 1],
-        ).createShader(Offset.zero & size),
-    );
-    final source = Rect.fromCenter(center: Offset(w / 2, 0), width: w * .7, height: w * .22);
-    canvas.drawOval(
-      source,
-      Paint()
-        ..blendMode = BlendMode.screen
-        ..shader = const RadialGradient(colors: [Color(0x80f4ffe0), Color(0x00bdff59)]).createShader(source),
-    );
+    final w = size.width, h = size.height;
+    if (w < 4 || h < 4) return;
+    final rect = Offset.zero & size;
+    final shape = RRect.fromRectAndRadius(rect, Radius.circular(rail ? 14 : 7));
+    final paint = Paint();
+    canvas.save();
+    canvas.clipRRect(shape);
+    // A small wash of reflected light fades out before reaching the artwork.
+    final band = Rect.fromLTWH(0, 0, w, rail ? h * .45 : 16);
+    paint.shader = const LinearGradient(
+      begin: Alignment.topCenter, end: Alignment.bottomCenter,
+      colors: [Color(0x21efffdf), Color(0x07e9ffdb), Color(0x00ffffff)],
+      stops: [0, .22, 1],
+    ).createShader(band);
+    canvas.drawRect(band, paint);
+    paint
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.15
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft, end: Alignment.bottomRight,
+        colors: [Color(0x98f4ffe7), Color(0x40c9ff90), Color(0x24ebffe2), Color(0x68ccff95)],
+        stops: [0, .28, .68, 1],
+      ).createShader(rect);
+    canvas.drawRRect(shape.deflate(.6), paint);
+    // A pale glint at the crown and a smaller green reflection at the foot.
+    for (final top in [true, false]) {
+      final y = top ? .9 : h - .85;
+      final half = w * (top ? .32 : .23);
+      final start = Offset(w / 2 - half, y), end = Offset(w / 2 + half, y);
+      paint
+        ..strokeWidth = top ? 1.8 : 1.4
+        ..shader = LinearGradient(
+          colors: [const Color(0x00bdff59), top ? const Color(0xffefffcd) : const Color(0x9fbdff59), const Color(0x00bdff59)],
+        ).createShader(Rect.fromPoints(start, end.translate(0, 1)));
+      canvas.drawLine(start, end, paint);
+    }
+    canvas.restore();
+    if (!rail) {
+      final foot = Rect.fromCenter(center: Offset(w / 2, h + 1.5), width: w * .61, height: 5);
+      paint
+        ..style = PaintingStyle.fill
+        ..shader = const LinearGradient(colors: [Color(0x00bdff59), Color(0x2cbdff59), Color(0x00bdff59)]).createShader(foot);
+      canvas.drawOval(foot, paint);
+    }
   }
 
   @override
-  bool shouldRepaint(UfoSpotlight oldDelegate) => false;
+  bool shouldRepaint(UfoSpotlight oldDelegate) => oldDelegate.rail != rail;
 }
 
 class Pill extends StatelessWidget {
@@ -391,13 +383,13 @@ class PosterCard extends StatelessWidget {
       width: width,
       child: Lift(
         onTap: onOpen,
-        glow: true,
         builder: (context, active) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SizedBox(
               height: width * 1.48,
               child: Stack(
+                clipBehavior: Clip.none,
                 children: [
                   Positioned.fill(child: Artwork(posterOf(meta), width: width)),
                   if (progress.hasProgress)
@@ -427,6 +419,7 @@ class PosterCard extends StatelessWidget {
                         child: const Icon(Icons.check, size: 14, color: green),
                       ),
                     ),
+                  GlassHighlight(active: active),
                 ],
               ),
             ),

@@ -3,6 +3,7 @@ import 'package:dremio/store.dart';
 import 'package:dremio/watch_progress.dart';
 import 'package:dremio/widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -96,6 +97,32 @@ void main() {
       ).hasProgress,
       isFalse,
     );
+  });
+
+  testWidgets('glass follows hover and focus, stopping above the caption', (tester) async {
+    var opened = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(
+      child: PosterCard(meta: show, width: 116, onOpen: () => opened++),
+    ))));
+    final glass = find.byType(GlassHighlight);
+    final art = find.byType(Artwork);
+    bool active() => tester.widget<GlassHighlight>(glass).active;
+    expect(active(), isFalse);
+    expect(tester.getRect(glass), tester.getRect(art));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(art));
+    await tester.pump();
+    expect(active(), isTrue);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    expect(active(), isFalse);
+    Focus.of(tester.element(art)).requestFocus();
+    await tester.pump();
+    expect(active(), isTrue);
+    await tester.tap(art);
+    expect(opened, 1);
+    await mouse.removePointer();
   });
 
   testWidgets(
