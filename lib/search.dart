@@ -30,10 +30,7 @@ List<List<SearchKey>> searchKeyRows({bool digits = false}) {
   const letters = "abcdefghijklmnopqrstuvwxyz'-", symbols = '1234567890&:!?.,()#@+/%"*';
   final chars = digits ? '$symbols _'.split('') : letters.split('');
   return [
-    for (var r = 0; r < 4; r++)
-      [
-        for (final c in chars.skip(r * searchColumns).take(searchColumns)) SearchKey(c == ' ' ? '␣' : c, value: c),
-      ],
+    for (var r = 0; r < 4; r++) [for (final c in chars.skip(r * searchColumns).take(searchColumns)) SearchKey(c == ' ' ? '␣' : c, value: c)],
     [
       SearchKey(digits ? 'abc' : '123', value: 'mode', span: 2),
       const SearchKey('Space', value: ' ', icon: Icons.space_bar_rounded, span: 3),
@@ -115,12 +112,14 @@ int searchTopIndex(List<Meta> results, String query, Set<String> known) {
 }
 
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.television});
+  final bool? television;
   @override
   State<SearchPage> createState() => _SearchPageState();
 }
 
 class _SearchPageState extends State<SearchPage> {
+  bool get tv => widget.television ?? isTelevision;
   final input = TextEditingController();
   final fieldFocus = FocusNode(debugLabel: 'Search field');
   final resultsScope = FocusNode(debugLabel: 'Search results', canRequestFocus: false, skipTraversal: true);
@@ -169,7 +168,7 @@ class _SearchPageState extends State<SearchPage> {
       if (inside != tucked && mounted) setState(() => tucked = inside);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) (desktop ? fieldFocus : keyNode(0, 0)).requestFocus();
+      if (mounted) (tv ? keyNode(0, 0) : fieldFocus).requestFocus();
     });
   }
 
@@ -221,7 +220,10 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _set(String text) => input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+  void _set(String text) => input.value = TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+  );
 
   Future<List<Meta>> _catalog(String type, String q) async {
     try {
@@ -259,7 +261,9 @@ class _SearchPageState extends State<SearchPage> {
       results = found;
       resultsFor = q;
       loading = false;
-      if (q == query.trim()) suggestions = searchSuggestions(q, recent, [...found.map((m) => str(m, 'name')), ...Catalog.instance.all().map((m) => str(m, 'name'))]);
+      if (q == query.trim()) {
+        suggestions = searchSuggestions(q, recent, [...found.map((m) => str(m, 'name')), ...Catalog.instance.all().map((m) => str(m, 'name'))]);
+      }
     });
   }
 
@@ -282,10 +286,12 @@ class _SearchPageState extends State<SearchPage> {
   // Remote navigation ----------------------------------------------------------
 
   void _focusKey() {
-    final r = row.clamp(0, rows.length - 1), c = col.clamp(0, rows[r].length - 1);
     if (tucked) setState(() => tucked = false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) (desktop ? fieldFocus : keyNode(r, c)).requestFocus();
+      if (!mounted) return;
+      if (!tv) return fieldFocus.requestFocus();
+      final r = row.clamp(0, rows.length - 1), c = col.clamp(0, rows[r].length - 1);
+      keyNode(r, c).requestFocus();
     });
   }
 
@@ -340,7 +346,6 @@ class _SearchPageState extends State<SearchPage> {
         return KeyEventResult.handled;
       }
       if (!down && r == 0) {
-        if (desktop) fieldFocus.requestFocus();
         return KeyEventResult.handled;
       }
       final (nr, nc) = searchKeyStep(keys, r, c, down ? 1 : -1);
@@ -353,7 +358,12 @@ class _SearchPageState extends State<SearchPage> {
     }
     // A phone remote app or Bluetooth keyboard can type straight in.
     final ch = e.character;
-    if (ch != null && ch.length == 1 && ch.codeUnitAt(0) >= 32 && k != LogicalKeyboardKey.select && k != LogicalKeyboardKey.enter && k != LogicalKeyboardKey.space) {
+    if (ch != null &&
+        ch.length == 1 &&
+        ch.codeUnitAt(0) >= 32 &&
+        k != LogicalKeyboardKey.select &&
+        k != LogicalKeyboardKey.enter &&
+        k != LogicalKeyboardKey.space) {
       _set(query + ch.toLowerCase());
       return KeyEventResult.handled;
     }
@@ -363,6 +373,21 @@ class _SearchPageState extends State<SearchPage> {
   KeyEventResult _suggestionKey(int i, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final k = e.logicalKey;
+    if (!tv) {
+      if (k == LogicalKeyboardKey.arrowUp) {
+        _focusKey();
+      } else if (k == LogicalKeyboardKey.arrowDown) {
+        _focusResults();
+      } else if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+        final next = (i + (k == LogicalKeyboardKey.arrowLeft ? -1 : 1)).clamp(0, suggestions.length - 1);
+        suggestionFocus[next].requestFocus();
+        final ctx = suggestionFocus[next].context;
+        if (ctx != null) Scrollable.ensureVisible(ctx);
+      } else {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
     if (k == LogicalKeyboardKey.arrowUp) {
       i == 0 ? _focusKey() : suggestionFocus[i - 1].requestFocus();
       return KeyEventResult.handled;
@@ -402,7 +427,10 @@ class _SearchPageState extends State<SearchPage> {
     if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.arrowDown) {
       final down = k == LogicalKeyboardKey.arrowDown;
       final next = nodes.where((n) => down ? n.rect.top >= here.bottom - 4 : n.rect.bottom <= here.top + 4).toList();
-      if (next.isEmpty) return KeyEventResult.handled;
+      if (next.isEmpty) {
+        if (!tv && !down) _focusKey();
+        return KeyEventResult.handled;
+      }
       // The nearest row, then the item in it closest to where you are horizontally.
       double gap(FocusNode n) => down ? n.rect.top - here.bottom : here.top - n.rect.bottom;
       final nearest = next.map(gap).reduce((a, b) => a < b ? a : b);
@@ -433,52 +461,104 @@ class _SearchPageState extends State<SearchPage> {
     final wide = MediaQuery.sizeOf(context).width >= 1100;
     final keySize = wide ? 46.0 : 36.0, gap = wide ? 6.0 : 5.0;
     final panel = keySize * searchColumns + gap * (searchColumns - 1);
-    return Screen(
+    final resultsPane = Expanded(
+      child: ClipRect(
+        child: Actions(
+          // Leaving a row's first poster with Left goes back to the keyboard, not the sidebar.
+          actions: {OpenSidebarIntent: CallbackAction<OpenSidebarIntent>(onInvoke: (_) => _focusKey())},
+          child: Focus(focusNode: resultsScope, onKeyEvent: _resultsKey, child: _results()),
+        ),
+      ),
+    );
+    if (!tv) {
+      return Screen(
         onBack: tucked ? _focusKey : null,
         child: Padding(
           padding: EdgeInsets.fromLTRB(railWidth + 16, wide ? 40 : 22, 0, 0),
-          child: Row(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                key: const ValueKey('search-keyboard-panel'),
-                width: tucked ? 0 : panel,
-                child: ClipRect(
-                  child: IgnorePointer(
-                    ignoring: tucked,
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  key: const ValueKey('search-input'),
+                  height: tucked ? 0 : null,
+                  child: Offstage(
+                    offstage: tucked,
                     child: ExcludeFocus(
                       excluding: tucked,
-                      child: ExcludeSemantics(
-                        excluding: tucked,
-                        child: TickerMode(enabled: !tucked, child: _keyboard(keySize, gap)),
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 24, bottom: 14),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Focus(
+                              canRequestFocus: false,
+                              onKeyEvent: (_, e) {
+                                if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.arrowDown) return KeyEventResult.ignored;
+                                if (suggestions.isEmpty) {
+                                  _focusResults();
+                                } else {
+                                  suggestionFocus.first.requestFocus();
+                                }
+                                return KeyEventResult.handled;
+                              },
+                              child: _field(),
+                            ),
+                            if (suggestions.isNotEmpty)
+                              SizedBox(
+                                height: 42,
+                                child: ListView(
+                                  scrollDirection: Axis.horizontal,
+                                  padding: const EdgeInsets.only(top: 8),
+                                  children: [for (var i = 0; i < suggestions.length; i++) SizedBox(width: 196, child: _suggestion(i))],
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                width: tucked ? 0 : (wide ? 36 : 26),
-              ),
-              Expanded(
-                child: ClipRect(
-                  child: Actions(
-                    // Leaving a row's first poster with Left goes back to the keyboard, not the sidebar.
-                    actions: {OpenSidebarIntent: CallbackAction<OpenSidebarIntent>(onInvoke: (_) => _focusKey())},
-                    child: Focus(
-                      focusNode: resultsScope,
-                      onKeyEvent: _resultsKey,
-                      child: _results(),
+              resultsPane,
+            ],
+          ),
+        ),
+      );
+    }
+    return Screen(
+      onBack: tucked ? _focusKey : null,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(railWidth + 16, wide ? 40 : 22, 0, 0),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              key: const ValueKey('search-keyboard-panel'),
+              width: tucked ? 0 : panel,
+              child: ClipRect(
+                child: IgnorePointer(
+                  ignoring: tucked,
+                  child: ExcludeFocus(
+                    excluding: tucked,
+                    child: ExcludeSemantics(
+                      excluding: tucked,
+                      child: TickerMode(enabled: !tucked, child: _keyboard(keySize, gap)),
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+            AnimatedContainer(duration: const Duration(milliseconds: 200), curve: Curves.easeOutCubic, width: tucked ? 0 : (wide ? 36 : 26)),
+            resultsPane,
+          ],
         ),
+      ),
     );
   }
 
@@ -517,20 +597,21 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ],
           const SizedBox(height: 14),
-          for (var i = 0; i < suggestions.length; i++)
-            _Suggestion(
-              key: ValueKey('suggestion-${suggestions[i]}'),
-              text: suggestions[i],
-              typed: query.trim().toLowerCase(),
-              recent: recent.contains(suggestions[i]),
-              focusNode: suggestionFocus[i],
-              onTap: () => _suggest(suggestions[i]),
-              onKey: (e) => _suggestionKey(i, e),
-            ),
+          for (var i = 0; i < suggestions.length; i++) _suggestion(i),
         ],
       ),
     );
   }
+
+  Widget _suggestion(int i) => _Suggestion(
+    key: ValueKey('suggestion-${suggestions[i]}'),
+    text: suggestions[i],
+    typed: query.trim().toLowerCase(),
+    recent: recent.contains(suggestions[i]),
+    focusNode: suggestionFocus[i],
+    onTap: () => _suggest(suggestions[i]),
+    onKey: (e) => _suggestionKey(i, e),
+  );
 
   Widget _field() {
     final row = Row(
@@ -539,14 +620,17 @@ class _SearchPageState extends State<SearchPage> {
         const Icon(Icons.search, size: 19, color: white),
         const SizedBox(width: 10),
         Expanded(
-          child: desktop
+          child: !tv
               ? TextField(
                   controller: input,
                   focusNode: fieldFocus,
                   cursorColor: green,
                   style: text(17),
                   textInputAction: TextInputAction.search,
-                  decoration: InputDecoration.collapsed(hintText: 'Movies and series', hintStyle: text(17, color: const Color(0xff5f7464))),
+                  decoration: InputDecoration.collapsed(
+                    hintText: 'Movies and series',
+                    hintStyle: text(17, color: const Color(0xff5f7464)),
+                  ),
                   onSubmitted: (_) => _focusResults(),
                 )
               : Row(
@@ -554,6 +638,7 @@ class _SearchPageState extends State<SearchPage> {
                     Flexible(
                       child: Text(
                         query.isEmpty ? 'Movies and series' : query,
+                        key: const ValueKey('tv-query'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: text(17, color: query.isEmpty ? const Color(0xff5f7464) : white),
@@ -598,7 +683,10 @@ class _SearchPageState extends State<SearchPage> {
     final lead = shown.isEmpty ? -1 : searchTopIndex(shown, q, local.keys.toSet());
     // Search results are slim; the catalog's copy carries the description, genres and rating.
     final top = lead < 0 ? null : {...shown[lead], ...?local[str(shown[lead], 'id')]};
-    final rest = [for (var i = 0; i < shown.length; i++) if (i != lead) shown[i]];
+    final rest = [
+      for (var i = 0; i < shown.length; i++)
+        if (i != lead) shown[i],
+    ];
     final movies = rest.where((m) => str(m, 'type') == 'movie').toList(), series = rest.where((m) => str(m, 'type') == 'series').toList();
     return SingleChildScrollView(
       controller: resultsScroll,
@@ -632,7 +720,11 @@ class _SearchPageState extends State<SearchPage> {
   /// Before typing: what's trending and what you opened lately, so the page is never blank.
   Widget _idle() {
     final catalog = Catalog.instance;
-    final trending = catalog.playable(Catalog.mix(catalog.catalog('movie/x-trending'), catalog.catalog('series/x-trending'))).where((m) => posterOf(m).isNotEmpty).take(20).toList();
+    final trending = catalog
+        .playable(Catalog.mix(catalog.catalog('movie/x-trending'), catalog.catalog('series/x-trending')))
+        .where((m) => posterOf(m).isNotEmpty)
+        .take(20)
+        .toList();
     final opened = [
       for (final k in store.keys().where((k) => k.startsWith('opened:')).toList()..sort((a, b) => store.getInt(b).compareTo(store.getInt(a))))
         ?store.recalled(k.substring(7)),
@@ -675,14 +767,25 @@ class _Key extends StatelessWidget {
         decoration: BoxDecoration(color: active ? const Color(0xffd5ff91) : const Color(0x8c202d23), borderRadius: BorderRadius.circular(10)),
         child: data.icon != null
             ? Icon(data.icon, size: 18, color: fg, semanticLabel: data.label)
-            : Text(data.label, style: text(data.label.length > 1 ? 13 : 15, color: fg, weight: active ? FontWeight.w600 : FontWeight.w400)),
+            : Text(
+                data.label,
+                style: text(data.label.length > 1 ? 13 : 15, color: fg, weight: active ? FontWeight.w600 : FontWeight.w400),
+              ),
       );
     },
   );
 }
 
 class _Suggestion extends StatelessWidget {
-  const _Suggestion({super.key, required this.text, required this.typed, required this.recent, required this.focusNode, required this.onTap, required this.onKey});
+  const _Suggestion({
+    super.key,
+    required this.text,
+    required this.typed,
+    required this.recent,
+    required this.focusNode,
+    required this.onTap,
+    required this.onKey,
+  });
   final String text, typed;
   final bool recent;
   final FocusNode focusNode;
@@ -710,7 +813,11 @@ class _Suggestion extends StatelessWidget {
               child: Text.rich(
                 TextSpan(
                   children: [
-                    if (match) TextSpan(text: typed, style: TextStyle(fontWeight: FontWeight.w600, color: active ? ink : white)),
+                    if (match)
+                      TextSpan(
+                        text: typed,
+                        style: TextStyle(fontWeight: FontWeight.w600, color: active ? ink : white),
+                      ),
                     TextSpan(text: match ? text.substring(typed.length) : text),
                   ],
                 ),
@@ -747,7 +854,10 @@ class _Chip extends StatelessWidget {
             : const Color(0xcc202b23),
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Text(label, style: text(13, color: active || on ? ink : const Color(0xffcdd8cd), weight: FontWeight.w500)),
+      child: Text(
+        label,
+        style: text(13, color: active || on ? ink : const Color(0xffcdd8cd), weight: FontWeight.w500),
+      ),
     ),
   );
 }
@@ -776,34 +886,49 @@ class _TopResult extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(width: artWidth, height: artWidth * 9 / 16, child: Artwork(art, width: artWidth, radius: 12)),
+          SizedBox(
+            width: artWidth,
+            height: artWidth * 9 / 16,
+            child: Artwork(art, width: artWidth, radius: 12),
+          ),
           const SizedBox(width: 18),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 4),
-                Text('TOP RESULT', style: text(10.5, color: green, weight: FontWeight.w600, spacing: 1.3)),
+                Text(
+                  'TOP RESULT',
+                  style: text(10.5, color: green, weight: FontWeight.w600, spacing: 1.3),
+                ),
                 const SizedBox(height: 6),
-                Text(str(meta, 'name'), maxLines: 2, overflow: TextOverflow.ellipsis, style: text(wide ? 30 : 24, weight: FontWeight.w500, spacing: -.6, height: 1.15)),
+                Text(
+                  str(meta, 'name'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: text(wide ? 30 : 24, weight: FontWeight.w500, spacing: -.6, height: 1.15),
+                ),
                 const SizedBox(height: 6),
-                Text(info, maxLines: 1, overflow: TextOverflow.ellipsis, style: text(12, color: const Color(0xffcad5c9))),
+                Text(
+                  info,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text(12, color: const Color(0xffcad5c9)),
+                ),
                 if (str(meta, 'description').isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text(str(meta, 'description'), maxLines: 2, overflow: TextOverflow.ellipsis, style: text(12, color: const Color(0xffbcc8bc), height: 1.5)),
+                  Text(
+                    str(meta, 'description'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: text(12, color: const Color(0xffbcc8bc), height: 1.5),
+                  ),
                 ],
                 const SizedBox(height: 12),
                 FocusTraversalGroup(
                   child: Row(
                     children: [
-                      Pill(
-                        focusNode: playFocus,
-                        icon: Icons.play_arrow_rounded,
-                        label: series ? 'Episodes' : 'Play',
-                        primary: true,
-                        height: 40,
-                        onTap: onPlay,
-                      ),
+                      Pill(focusNode: playFocus, icon: Icons.play_arrow_rounded, label: series ? 'Episodes' : 'Play', primary: true, height: 40, onTap: onPlay),
                       const SizedBox(width: 10),
                       Pill(icon: Icons.info_outline_rounded, tooltip: 'More info', height: 40, onTap: onInfo),
                     ],

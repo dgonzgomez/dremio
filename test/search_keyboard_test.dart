@@ -53,7 +53,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const MaterialApp(home: SearchPage()));
+    await tester.pumpWidget(const MaterialApp(home: SearchPage(television: true)));
     // Focused keys bob gently on desktop, so wait a fixed time instead of for stillness.
     Future<void> settle() => tester.pump(const Duration(milliseconds: 300));
     await settle();
@@ -65,7 +65,11 @@ void main() {
       await settle();
     }
 
-    String typed() => tester.widget<TextField>(find.byType(TextField)).controller!.text;
+    expect(find.byType(TextField), findsNothing);
+    String typed() {
+      final value = tester.widget<Text>(find.byKey(const ValueKey('tv-query'))).data!;
+      return value == 'Movies and series' ? '' : value;
+    }
 
     node('Key 0:0').requestFocus();
     await settle();

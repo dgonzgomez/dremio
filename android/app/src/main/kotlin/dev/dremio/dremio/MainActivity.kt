@@ -13,6 +13,13 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dremio/device").setMethodCallHandler { call, result ->
+            if (call.method != "isTV") return@setMethodCallHandler result.notImplemented()
+            val mode = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK
+            result.success(mode == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+                packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                packageManager.hasSystemFeature("amazon.hardware.fire_tv"))
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dremio/update").setMethodCallHandler { call, result ->
             if (call.method != "install") return@setMethodCallHandler result.notImplemented()
             try {

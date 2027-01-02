@@ -20,6 +20,8 @@ import 'widgets.dart';
 
 final desktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
 
+bool isTelevision = false;
+
 Future<void> main() async {
   HttpOverrides.global = PreferIPv4();
   WidgetsFlutterBinding.ensureInitialized();
@@ -43,6 +45,9 @@ Future<void> main() async {
     );
   }
   final boot = () async {
+    if (Platform.isAndroid) {
+      isTelevision = await const MethodChannel('dremio/device').invokeMethod<bool>('isTV') ?? false;
+    }
     await ArtworkCache.open();
     await Store.open();
     await Catalog.instance.open();
