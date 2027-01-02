@@ -8,9 +8,6 @@ if ($version -notmatch '^(\d+\.\d+\.\d+)') { throw 'Missing app version.' }
 $version = $Matches[1]
 $root = Join-Path ([IO.Path]::GetTempPath()) ("Dremio updater's ü [checks] " + [guid]::NewGuid())
 [IO.Directory]::CreateDirectory($root) | Out-Null
-$dart = Get-Content -LiteralPath 'lib/update.dart' -Raw
-if ($dart -notmatch "(?s)const _windowsScript = r'''(.*?)'''") { throw 'Missing updater helper.' }
-$script = $Matches[1]
 $utf8 = New-Object Text.UTF8Encoding($true)
 function Assert([bool]$ok, [string]$message) { if (-not $ok) { throw $message } }
 function Wait-For([string]$path, [Diagnostics.Process]$helper) {
@@ -74,20 +71,39 @@ public static class FailedDremio { public static void Main() { Environment.Exit(
   $zip = Join-Path $case 'update.zip'
   if ($mode -eq 'bad-zip') { [IO.File]::WriteAllText($zip, 'incomplete ZIP') }
   else {
-    $zipRoot = if ($mode -eq 'root-success') { $payload } else { Join-Path $case 'payload' }
+    $zipRoot = if ($mode -in @('root-success','dart')) { $payload } else { Join-Path $case 'payload' }
     [IO.Compression.ZipFile]::CreateFromDirectory($zipRoot, $zip)
   }
-  $helperScript = Join-Path $case 'update.ps1'
-  [IO.File]::WriteAllText($helperScript, $script, $utf8)
+  $helperExe = Join-Path $case 'DremioUpdater.exe'
+  [IO.File]::Copy((Join-Path $target 'DremioUpdater.exe'), $helperExe)
   $parent = Start-TestApp $target
-  $job = @{ ParentPid=$parent.Id; Zip=$zip; Target=$target; Exe=(Join-Path $target 'Dremio.exe'); Log=(Join-Path $case 'failure.log'); Ready=(Join-Path $case 'ready'); Commit=(Join-Path $case 'commit'); Abort=(Join-Path $case 'abort'); Error=(Join-Path $case 'error.txt'); Version=$version; Silent=$true }
-  $request = Join-Path $case 'request.json'
-  [IO.File]::WriteAllText($request, ($job | ConvertTo-Json), $utf8)
-  $command = "& '" + $helperScript.Replace("'", "''") + "' -Request '" + $request.Replace("'", "''") + "'"
-  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-  $helper = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) -PassThru -WindowStyle Hidden
+  if ($mode -eq 'dart') {
+    try {
+      & dart test/windows_handoff.dart (Join-Path $target 'DremioUpdater.exe') $zip $version $parent.Id
+      if ($LASTEXITCODE -ne 0) { throw 'The Settings handoff failed.' }
+      Assert (-not $parent.HasExited) 'Dremio must remain open until it exits itself.'
+      $parent.Kill(); $parent.WaitForExit(5000) | Out-Null
+      $deadline = [DateTime]::UtcNow.AddSeconds(75)
+      do {
+        Start-Sleep -Milliseconds 250
+        $opened = @(Get-Process -Name Dremio -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $target 'Dremio.exe') -and $_.MainWindowHandle -ne [IntPtr]::Zero }).Count -gt 0
+      } until ($opened -or [DateTime]::UtcNow -ge $deadline)
+      Assert $opened 'Dremio did not reopen after the Settings handoff.'
+      Assert (([IO.File]::ReadAllText((Join-Path $target 'update-marker.txt'))) -eq 'new') 'Settings did not install the new files.'
+      Write-Output 'Settings handoff installs and reopens Dremio.'
+    } finally { Stop-TestApp $target }
+    return
+  }
+  $job = @{ Ready=(Join-Path $case 'ready'); Commit=(Join-Path $case 'commit'); Error=(Join-Path $case 'error.txt') }
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = $helperExe
+  $start.UseShellExecute = $false
+  $start.WorkingDirectory = $case
+  $expected = if ($mode -eq 'wrong-version') { '99.99.99' } else { $version }
+  $start.Arguments = "$($parent.Id) `"$zip`" $expected"
+  $helper = [Diagnostics.Process]::Start($start)
   try {
-    if ($mode -eq 'bad-zip') {
+    if ($mode -in @('bad-zip','wrong-version')) {
       Wait-For $job.Error $helper
       Assert (-not $parent.HasExited) 'A broken ZIP must leave the old app open.'
       Assert (-not (Test-Path -LiteralPath $job.Ready)) 'A broken ZIP must not authorize shutdown.'
@@ -108,7 +124,7 @@ public static class FailedDremio { public static void Main() { Environment.Exit(
       Assert ((Get-FileHash -LiteralPath (Join-Path $target 'Dremio.exe')).Hash -eq $oldHash) 'A failed launch must restore the old executable.'
       Assert (([IO.File]::ReadAllText((Join-Path $target 'update-marker.txt'))) -eq 'old') 'A failed launch must restore the whole prior bundle.'
     }
-    if ($mode -ne 'bad-zip') {
+    if ($mode -notin @('bad-zip','wrong-version')) {
       Assert (@(Get-Process -Name Dremio -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $target 'Dremio.exe') }).Count -gt 0) 'Dremio was left closed.'
     }
     Write-Output "$name passed."
@@ -169,8 +185,10 @@ function Run-LegacyUpgrade {
 }
 try {
   Run-Case 'Broken ZIP keeps app open' 'bad-zip'
+  Run-Case 'Version mismatch keeps app open' 'wrong-version'
   Run-Case 'Release ZIP updates and reopens' 'root-success'
   Run-Case 'Nested ZIP updates and reopens' 'success'
   Run-Case 'Failed launch restores previous version' 'launch-failure'
+  Run-Case 'Settings handoff' 'dart'
   Run-LegacyUpgrade
 } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

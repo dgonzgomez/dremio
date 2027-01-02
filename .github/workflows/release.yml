@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [main, 'codex/release-*']
+    branches: [main, 'codex/release-*', 'codex/windows-updater']
   workflow_dispatch:
 
 permissions:
@@ -39,14 +39,6 @@ jobs:
           channel: stable
           flutter-version: 3.44.2
           cache: true
-      - name: Check update script
-        shell: powershell
-        run: |
-          $dart = Get-Content lib/update.dart -Raw
-          if ($dart -notmatch "(?s)const _windowsScript = r'''(.*?)'''") { throw 'Update script not found in lib/update.dart' }
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseInput($Matches[1], [ref]$null, [ref]$errors) | Out-Null
-          if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
       - run: flutter pub get
       - run: flutter build windows --release
       - name: Check update version and handoff
@@ -63,6 +55,7 @@ jobs:
           path: Dremio-windows-x64.zip
 
   macos:
+    if: github.ref != 'refs/heads/codex/windows-updater'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,6 +72,7 @@ jobs:
           path: build/Dremio-macos.zip
 
   android:
+    if: github.ref != 'refs/heads/codex/windows-updater'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -130,6 +124,7 @@ jobs:
           path: Dremio-android-arm.apk
 
   roku:
+    if: github.ref != 'refs/heads/codex/windows-updater'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

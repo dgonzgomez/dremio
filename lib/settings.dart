@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -626,8 +625,9 @@ class _SettingsPageState extends State<SettingsPage> {
         if (mounted) setState(() => progress = p);
       });
       if (mounted) setState(() => progress = null);
-      if (Platform.isWindows && mounted) setState(() => updateStatus = 'Preparing update…');
-      final message = await install(file, release.version);
+      final message = await install(file, release.version, onStatus: (stage) {
+        if (mounted) setState(() => updateStatus = stage);
+      });
       if (mounted) {
         setState(() {
           updating = false;

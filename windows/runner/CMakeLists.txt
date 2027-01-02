@@ -38,3 +38,15 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Compile the small standalone updater with the framework shipped on Windows.
+set(UPDATER_EXE "${CMAKE_CURRENT_BINARY_DIR}/DremioUpdater.exe")
+add_custom_command(OUTPUT "${UPDATER_EXE}"
+  COMMAND "$ENV{WINDIR}/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    /nologo /target:winexe /platform:x64 /optimize+ "/out:${UPDATER_EXE}"
+    /reference:System.IO.Compression.FileSystem.dll /reference:System.IO.Compression.dll
+    /reference:System.Windows.Forms.dll "${CMAKE_CURRENT_SOURCE_DIR}/Updater.cs"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Updater.cs"
+  VERBATIM)
+add_custom_target(dremio_updater DEPENDS "${UPDATER_EXE}")
+add_dependencies(${BINARY_NAME} dremio_updater)
