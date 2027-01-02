@@ -45,7 +45,8 @@ add_custom_command(OUTPUT "${UPDATER_EXE}"
   COMMAND "$ENV{WINDIR}/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     /nologo /target:winexe /platform:x64 /optimize+ "/out:${UPDATER_EXE}"
     /reference:System.IO.Compression.FileSystem.dll /reference:System.IO.Compression.dll
-    /reference:System.Windows.Forms.dll "${CMAKE_CURRENT_SOURCE_DIR}/Updater.cs"
+    /reference:System.Windows.Forms.dll Updater.cs
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Updater.cs"
   VERBATIM)
 add_custom_target(dremio_updater DEPENDS "${UPDATER_EXE}")
