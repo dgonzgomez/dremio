@@ -41,8 +41,8 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
-      - name: Check update version and handoff
-        run: flutter test test/update_check_test.dart test/windows_update_command_test.dart
+      - name: Check Windows player, pointer, navigation and updater
+        run: flutter test --no-pub --reporter expanded
       - name: Check Windows update and recovery
         shell: powershell
         run: ./test/windows_updater_integration.ps1
