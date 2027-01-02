@@ -23,12 +23,8 @@ class Shell extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<String>(
     valueListenable: currentPage,
-    builder: (context, page, _) => PopScope(
-      canPop: page == 'Home',
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) currentPage.value = 'Home';
-      },
-      child: Screen(
+    builder: (context, page, _) => Screen(
+        onBack: page == 'Home' ? null : () => currentPage.value = 'Home',
         child: page == 'My List'
             ? const LibraryView()
             : page == 'Orbit'
@@ -39,13 +35,13 @@ class Shell extends StatelessWidget {
             ? LookbackView(key: ValueKey(page), decade: int.parse(page.substring(9)))
             : BrowseView(key: ValueKey(page), page: page),
       ),
-    ),
   );
 }
 
 /// Page frame: scrolling content under a fading top bar.
 class Screen extends StatefulWidget {
-  const Screen({super.key, required this.child});
+  const Screen({super.key, required this.child, this.onBack});
+  final VoidCallback? onBack;
   final Widget child;
   @override
   State<Screen> createState() => _ScreenState();
@@ -78,7 +74,7 @@ class _ScreenState extends State<Screen> {
                 height: 28,
                 child: DragToMoveArea(child: SizedBox.expand()),
               ),
-            Positioned(left: 0, top: 0, bottom: 0, child: SideRail(key: rail)),
+            Positioned(left: 0, top: 0, bottom: 0, child: SideRail(key: rail, onBack: widget.onBack)),
           ],
         ),
       ),
@@ -88,7 +84,8 @@ class _ScreenState extends State<Screen> {
 
 /// Navigation: a slim rail on the left (logo, tabs, settings) that slides out over the page on hover or remote focus.
 class SideRail extends StatefulWidget {
-  const SideRail({super.key});
+  const SideRail({super.key, this.onBack});
+  final VoidCallback? onBack;
   @override
   State<SideRail> createState() => _SideRailState();
 }
@@ -147,7 +144,20 @@ class _SideRailState extends State<SideRail> {
   void _showDecades(bool show, {bool follow = true}) {
     final keep = follow && focused;
     setState(() => decades = show);
-    if (keep) WidgetsBinding.instance.addPostFrameCallback((_) => (show ? decadeFocus : lookbackFocus).requestFocus());
+    if (keep) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && decades == show && railScope.hasFocus) (show ? decadeFocus : lookbackFocus).requestFocus();
+      });
+    }
+  }
+
+  void _dismiss() {
+    if (decades) {
+      _showDecades(false);
+    } else {
+      setState(() => hovered = false);
+      _leave();
+    }
   }
 
   void _enter() {
@@ -186,10 +196,24 @@ class _SideRailState extends State<SideRail> {
     if (index < 0) return KeyEventResult.handled;
     final target = nodes[(index + (up ? -1 : 1)).clamp(0, nodes.length - 1)];
     if (target != nodes[index]) {
+      final ctx = target.context;
+      if (ctx == null) return KeyEventResult.handled;
       target.requestFocus();
-      Scrollable.ensureVisible(target.context!, alignment: .5, duration: const Duration(milliseconds: 140));
+      Scrollable.ensureVisible(ctx, alignment: .5, duration: const Duration(milliseconds: 140));
     }
     return KeyEventResult.handled;
+  }
+
+  void _openPanel(String name) {
+    if (ModalRoute.of(context)?.settings.name == name) {
+      _dismiss();
+      return;
+    }
+    if (name == 'Search') {
+      openSearch(context);
+    } else {
+      openSettings(context);
+    }
   }
 
   void _tab(String tab) {
@@ -205,6 +229,8 @@ class _SideRailState extends State<SideRail> {
       final d = page.startsWith('Lookback:') ? int.tryParse(page.substring(9)) : null;
       return d == null ? null : (d == Catalog.decades.first ? decadeFocus : _focus('${d}s'));
     }
+    final route = ModalRoute.of(context)?.settings.name;
+    if (route == 'Search' || route == 'Settings') return _focus(route!);
     if (page.startsWith('Lookback:')) return lookbackFocus;
     if (page == 'History') return _focus('profile');
     return const ['Home', 'Orbit', 'Movies', 'Series', 'My List'].contains(page) ? _focus(page) : null;
@@ -271,7 +297,7 @@ class _SideRailState extends State<SideRail> {
               open: open,
               icon: const Icon(Icons.search),
               label: 'Search',
-              onTap: () => openSearch(context),
+              onTap: () => _openPanel('Search'),
             ),
             for (final (tab, icon) in const [('Home', Icons.home_rounded), ('Orbit', Icons.public_rounded), ('Movies', Icons.movie_outlined), ('Series', Icons.tv_rounded)])
               _RailItem(focusNode: _focus(tab), open: open, icon: Icon(icon), label: tab, selected: selected(tab), onTap: () => _tab(tab)),
@@ -308,7 +334,17 @@ class _SideRailState extends State<SideRail> {
               ),
           ],
         );
-        return MouseRegion(
+        return PopScope(
+          canPop: !open && widget.onBack == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (open) {
+              _dismiss();
+            } else {
+              widget.onBack?.call();
+            }
+          },
+          child: MouseRegion(
           onEnter: (_) => setState(() => hovered = true),
           onExit: (_) => setState(() {
             hovered = false;
@@ -400,7 +436,7 @@ class _SideRailState extends State<SideRail> {
                         icon: me == null ? const Icon(Icons.account_circle_outlined) : Avatar(me, size: compact ? 24 : 30),
                         label: me?.name ?? 'Link Letterboxd',
                         selected: selected('History'),
-                        onTap: me == null ? () => openSettings(context) : () => _tab('History'),
+                        onTap: me == null ? () => _openPanel('Settings') : () => _tab('History'),
                       );
                     },
                   ),
@@ -425,11 +461,12 @@ class _SideRailState extends State<SideRail> {
                       ),
                     ),
                   ),
-                  _RailItem(focusNode: _focus('Settings'), open: open, icon: const Icon(Icons.settings_outlined), label: 'Settings', onTap: () => openSettings(context)),
+                  _RailItem(focusNode: _focus('Settings'), open: open, icon: const Icon(Icons.settings_outlined), label: 'Settings', onTap: () => _openPanel('Settings')),
                   SizedBox(height: compact ? 12 : 22),
                 ],
               ),
             ),
+          ),
           ),
         );
       },
@@ -612,7 +649,7 @@ class _BrowseViewState extends State<BrowseView> {
           children: [
             Text('Couldn’t load the catalog.', style: text(16, color: muted)),
             const SizedBox(height: 20),
-            Pill(label: 'Try again', primary: true, onTap: () => catalog.refresh(force: true).then((_) => setState(() {}))),
+            Pill(label: 'Try again', primary: true, onTap: () => catalog.refresh(force: true).then((_) { if (mounted) setState(() {}); })),
           ],
         ),
       );
@@ -809,7 +846,7 @@ class _LibraryViewState extends State<LibraryView> {
             child: Text('Nothing saved yet.', style: text(16, color: muted)),
           )
         else
-          PosterGrid(items: list, onOpen: (m) => openDetail(context, m).then((_) => setState(() {}))),
+          PosterGrid(items: list, onOpen: (m) => openDetail(context, m).then((_) { if (mounted) setState(() {}); })),
       ],
     );
   }

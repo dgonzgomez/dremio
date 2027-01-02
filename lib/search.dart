@@ -285,7 +285,7 @@ class _SearchPageState extends State<SearchPage> {
     final r = row.clamp(0, rows.length - 1), c = col.clamp(0, rows[r].length - 1);
     if (tucked) setState(() => tucked = false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) keyNode(r, c).requestFocus();
+      if (mounted) (desktop ? fieldFocus : keyNode(r, c)).requestFocus();
     });
   }
 
@@ -433,13 +433,8 @@ class _SearchPageState extends State<SearchPage> {
     final wide = MediaQuery.sizeOf(context).width >= 1100;
     final keySize = wide ? 46.0 : 36.0, gap = wide ? 6.0 : 5.0;
     final panel = keySize * searchColumns + gap * (searchColumns - 1);
-    return PopScope(
-      // Back from the results returns to the keyboard; from the keyboard it leaves Search.
-      canPop: !tucked,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _focusKey();
-      },
-      child: Screen(
+    return Screen(
+        onBack: tucked ? _focusKey : null,
         child: Padding(
           padding: EdgeInsets.fromLTRB(railWidth + 16, wide ? 40 : 22, 0, 0),
           child: Row(
@@ -484,7 +479,6 @@ class _SearchPageState extends State<SearchPage> {
             ],
           ),
         ),
-      ),
     );
   }
 

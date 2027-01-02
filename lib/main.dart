@@ -210,10 +210,10 @@ class _DremioAppState extends State<DremioApp> {
           ...WidgetsApp.defaultShortcuts,
           // Android turns the remote's Back into a route pop on key-up, so a key-down shortcut there would pop twice.
           if (desktop) ...{
-            const SingleActivator(LogicalKeyboardKey.escape): const _BackIntent(),
-            const SingleActivator(LogicalKeyboardKey.goBack): const _BackIntent(),
-            const SingleActivator(LogicalKeyboardKey.browserBack): const _BackIntent(),
-            const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true): const _BackIntent(),
+            const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): const _BackIntent(),
+            const SingleActivator(LogicalKeyboardKey.goBack, includeRepeats: false): const _BackIntent(),
+            const SingleActivator(LogicalKeyboardKey.browserBack, includeRepeats: false): const _BackIntent(),
+            const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true, includeRepeats: false): const _BackIntent(),
           },
         },
         actions: {
@@ -236,14 +236,12 @@ final currentPage = ValueNotifier<String>('Home');
 void goBack() {
   final nav = navigatorKey.currentState;
   if (nav == null) return;
-  if (nav.canPop()) {
-    nav.maybePop();
-  } else if (currentPage.value != 'Home') {
-    currentPage.value = 'Home';
-  }
+  // Let the nearest open panel handle Back, even on the root screen.
+  nav.maybePop();
 }
 
-Route<T> fade<T>(Widget page) => PageRouteBuilder<T>(
+Route<T> fade<T>(Widget page, {String? name}) => PageRouteBuilder<T>(
+  settings: RouteSettings(name: name),
   opaque: true,
   pageBuilder: (_, _, _) => page,
   // A full-page fade is costly on a TV's GPU, so keep it brief there.

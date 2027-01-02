@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+
+import 'subtitle_sync.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -240,6 +243,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       player.stream.buffering.listen((b) {
         if (!closed && mounted && b != buffering) setState(() => buffering = b);
       }),
+      player.stream.track.listen((_) {
+        if (!closed && showTracks) setState(() {});
+      }),
       player.stream.tracks.listen((_) {
         if (mounted) setState(() {});
       }),
@@ -296,6 +302,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       s.cancel();
     }
     subs.clear();
+    _stopSync();
     final old = player;
     _createPlayer();
     setState(() {});
@@ -355,6 +362,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     }
     final current = ++attempt;
     final choice = choices[index];
+    _stopSync();
+    delayMs = 0;
+    selectedSid = null;
+    addedCaptions.clear();
+    fetchingCaptions = false;
+    showTracks = showVolume = false;
     setState(() {
       ready = false;
       hadPlayed = false;
@@ -380,6 +393,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       await configured;
       if (closed || current != attempt) return;
       await player.stop();
+      if (closed || current != attempt) return;
+      final native = player.platform;
+      if (native is NativePlayer) await native.setProperty('sub-delay', '0');
       if (closed || current != attempt) return;
       final address = await preflight(choice);
       if (closed || current != attempt) return;
@@ -428,10 +444,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   }
 
   /// Fills in subtitles when the source has no English track (common with 4K remuxes); they're listed, not switched on.
-  Future<void> _addOnlineSubtitles(int current) async {
+  Future<void> _addOnlineSubtitles(int current, {bool requested = false}) async {
+    if (fetchingCaptions || addedCaptions.isNotEmpty) return;
     final native = player.platform;
     if (native is! NativePlayer) return;
-    if (player.state.tracks.subtitle.any(
+    if (!requested && player.state.tracks.subtitle.any(
       (t) =>
           t.id != 'auto' &&
           t.id != 'no' &&
@@ -439,12 +456,18 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     )) {
       return;
     }
+    fetchingCaptions = true;
     try {
       for (final s in await onlineSubtitles(type, video)) {
         if (closed || current != attempt) return;
+        addedCaptions.add(s.name);
         await native.command(['sub-add', s.url, 'auto', s.name, s.language]);
       }
-    } catch (_) {}
+    } catch (_) {
+      // Downloaded captions are optional.
+    } finally {
+      if (current == attempt) fetchingCaptions = false;
+    }
   }
 
   /// Intro and credits times: the file's own chapters when they're named, otherwise TheIntroDB.
@@ -557,8 +580,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     countdown
       ..stop()
       ..value = 0;
+    _stopSync();
     attempt++;
     setState(() {
+      showTracks = showSources = showVolume = false;
       video = '${next['id']}';
       resumeMs = store.getInt('position:$video');
       choices = [];
@@ -585,10 +610,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   void _fail(String message) {
     if (closed) return;
+    _stopSync();
     attempt++;
     player.stop();
     setState(() {
       ready = false;
+      showVolume = showTracks = false;
       error = message;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -607,12 +634,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   }
 
   void _poke() {
-    if (!mounted) return;
+    if (!mounted || showSources || showTracks) return;
     tick.value = position;
     if (!hud) setState(() => hud = true);
     hideTimer?.cancel();
     hideTimer = Timer(const Duration(seconds: 10), () {
-      if (mounted && ready && scrubTarget == null && !showVolume) _hideHud();
+      if (mounted && ready && scrubTarget == null && !showVolume && !showTracks && !showSources) _hideHud();
     });
   }
 
@@ -736,12 +763,14 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   /// Wheel or two-finger scroll over the video changes the volume; up is louder.
   void _scrollVolume(double dy) {
-    if (!ready || dy == 0) return;
+    if (!ready || showTracks || showSources || dy == 0) return;
     _setVolume(volume - (dy / 4).clamp(-8, 8));
     _poke();
   }
 
   void _exit() {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (showVolume && !completed) return _closeVolume();
     if (enteredFullscreen) _setFullscreen(false);
     final nav = navigatorKey.currentState;
     if (nav != null && nav.canPop()) nav.pop();
@@ -760,10 +789,120 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   List<AudioTrack> get _audioTracks => player.state.tracks.audio.where((t) => t.id != 'no').toList();
   List<SubtitleTrack> get _subtitleTracks => player.state.tracks.subtitle.where((t) => t.id != 'auto').toList();
 
-  void _tracks() {
+  int delayMs = 0;
+  String? selectedSid;
+  String syncLabel = 'Auto-sync';
+  SubtitleMatch? matching;
+  Timer? syncTimeout;
+  StreamSubscription<List<String>>? cueListener;
+  bool fetchingCaptions = false;
+  final addedCaptions = <String>{};
+
+  void _stopSync() {
+    syncTimeout?.cancel();
+    cueListener?.cancel();
+    cueListener = null;
+    final native = player.platform;
+    if (matching != null && native is NativePlayer) {
+      unawaited(native.setProperty('secondary-sid', 'no'));
+    }
+    matching = null;
+    syncLabel = 'Auto-sync';
+  }
+
+  void _timing(int ms, {String label = 'Auto-sync'}) {
+    final native = player.platform;
+    if (native is! NativePlayer || closed) return;
+    _stopSync();
+    setState(() {
+      delayMs = ms.clamp(-60000, 60000);
+      syncLabel = label;
+    });
+    unawaited(native.setProperty('sub-delay', (delayMs / 1000).toString()));
+  }
+
+  void _selectSubtitle(SubtitleTrack track) {
+    if (track.id == selectedSid) return;
+    _timing(0);
+    setState(() => selectedSid = track.id);
+    player.setSubtitleTrack(track);
+  }
+
+  // Use an embedded text track as the clock. Comparing two unverified
+  // downloads can't tell us which one matches the video.
+  SubtitleTrack? _reference(SubtitleTrack selected) {
+    if (!addedCaptions.contains(selected.title)) return null;
+    final languages = switch (selected.language?.toLowerCase()) {
+      'eng' || 'en' => const {'en', 'eng'},
+      'spa' || 'es' => const {'es', 'spa'},
+      _ => const <String>{},
+    };
+    return _subtitleTracks.where((t) =>
+      t.id != selected.id && !addedCaptions.contains(t.title) &&
+      languages.contains((t.language ?? '').toLowerCase().split('-').first) &&
+      !const {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}.contains(t.codec) &&
+      !(t.title ?? '').toLowerCase().contains('forced')).firstOrNull;
+  }
+
+  Future<void> _sync(SubtitleTrack reference) async {
+    final native = player.platform;
+    if (native is! NativePlayer) return;
+    if (matching != null) {
+      setState(_stopSync);
+      return;
+    }
+    final match = SubtitleMatch();
+    setState(() {
+      matching = match;
+      syncLabel = 'Cancel sync';
+    });
+    void fail() {
+      if (closed || matching != match) return;
+      setState(() {
+        _stopSync();
+        syncLabel = 'Retry sync';
+      });
+    }
+    syncTimeout = Timer(const Duration(seconds: 90), fail);
+    try {
+      await native.setProperty('secondary-sid', reference.id);
+      if (matching != match || closed) return;
+      if (await native.getProperty('secondary-sid') != reference.id) return fail();
+      if (matching != match || closed) return;
+      cueListener = player.stream.subtitle.listen((lines) async {
+        try {
+          for (var i = 0; i < 2 && i < lines.length; i++) {
+            if (lines[i].isEmpty || closed || matching != match) continue;
+            final prefix = i == 0 ? '' : 'secondary-';
+            final time = double.tryParse(await native.getProperty('${prefix}sub-start'));
+            if (closed || matching != match || time == null || !time.isFinite || player.state.subtitle[i] != lines[i]) continue;
+            final result = match.add(lines[i], (time * 1000).round(), reference: i == 1);
+            if (result != null) {
+              _timing(result, label: 'Synced');
+              return;
+            }
+          }
+        } catch (_) { fail(); }
+      });
+      if (!playing) player.play();
+    } catch (_) { fail(); }
+  }
+
+  Future<void> _tracks() async {
     if (!ready) return;
     hideTimer?.cancel();
-    setState(() => showTracks = true);
+    setState(() {
+      showVolume = false;
+      showTracks = true;
+    });
+    final native = player.platform;
+    if (native is! NativePlayer) return;
+    final current = attempt;
+    final before = selectedSid;
+    final id = await native.getProperty('sid');
+    if (closed || current != attempt || !showTracks) return;
+    if (selectedSid == before && id.isNotEmpty) setState(() => selectedSid = id);
+    _addOnlineSubtitles(current, requested: true);
   }
 
   void _closeTracks() {
@@ -774,13 +913,20 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   Widget _trackPanel() {
     final audio = _audioTracks, subtitles = _subtitleTracks;
+    final selected = subtitles.indexWhere((t) => t.id == (selectedSid ?? player.state.track.subtitle.id));
+    final active = selected >= 0 && subtitles[selected].id != 'no';
+    final reference = active ? _reference(subtitles[selected]) : null;
     return TrackPanel(
       audio: [for (final t in audio) _trackName(t, false)],
       audioSelected: audio.indexOf(player.state.track.audio),
       subtitles: [for (final t in subtitles) _trackName(t, true)],
-      subtitleSelected: subtitles.indexOf(player.state.track.subtitle),
-      onAudio: (i) => setState(() => player.setAudioTrack(audio[i])),
-      onSubtitle: (i) => setState(() => player.setSubtitleTrack(subtitles[i])),
+      subtitleSelected: selected,
+      delayMs: delayMs,
+      onDelay: active ? _timing : null,
+      syncLabel: syncLabel,
+      onSync: reference == null ? null : () => _sync(reference),
+      onAudio: (i) => player.setAudioTrack(audio[i]),
+      onSubtitle: (i) => _selectSubtitle(subtitles[i]),
       onClose: _closeTracks,
     );
   }
@@ -788,7 +934,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   void _sources() {
     if (choices.isEmpty) return;
     hideTimer?.cancel();
-    setState(() => showSources = true);
+    setState(() {
+      showVolume = false;
+      showSources = true;
+    });
   }
 
   void _closeSources() {
@@ -809,7 +958,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final same = i == index && ready && error == null;
     setState(() => showSources = false);
     if (same) {
-      _focusHud(controls);
+      _focusHud(sourcesFocus);
       return;
     }
     _savePosition();
@@ -877,6 +1026,14 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       return KeyEventResult.ignored;
     }
     final k = e.logicalKey, repeat = e is KeyRepeatEvent;
+    if (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.browserBack || k == LogicalKeyboardKey.goBack) {
+      if (repeat) return KeyEventResult.handled;
+      if (showTracks || showSources || showVolume) {
+        goBack();
+        return KeyEventResult.handled;
+      }
+    }
+    if (showTracks || showSources) return KeyEventResult.ignored;
     if (k == LogicalKeyboardKey.mediaPlayPause ||
         k == LogicalKeyboardKey.mediaPlay ||
         k == LogicalKeyboardKey.mediaPause) {
@@ -996,6 +1153,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   @override
   void dispose() {
+    _stopSync();
     closed = true;
     attempt++;
     _savePosition();
@@ -1071,19 +1229,22 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
           autofocus: true,
           onKeyEvent: _key,
           child: MouseRegion(
-            cursor: showHud
-                ? SystemMouseCursors.basic
-                : SystemMouseCursors.none,
+            cursor: playbackCursor(
+              playing: playing && ready, hud: hud, buffering: buffering || duration == Duration.zero,
+              tracks: showTracks, sources: showSources, volume: showVolume,
+              overlay: showNext || skipping != null || scrubTarget != null,
+            ),
             onHover: (_) => _poke(),
             child: Listener(
+              onPointerDown: (_) => _poke(),
               onPointerSignal: (e) {
                 if (e is PointerScrollEvent) _scrollVolume(e.scrollDelta.dy);
               },
               onPointerPanZoomUpdate: (e) => _scrollVolume(-e.localPanDelta.dy),
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: _toggle,
-                onDoubleTap: () => _setFullscreen(!fullscreen),
+                onTap: showSources || showTracks ? null : _toggle,
+                onDoubleTap: showSources || showTracks || showVolume ? null : () => _setFullscreen(!fullscreen),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -1092,9 +1253,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                         key: ObjectKey(controller),
                         controller: controller,
                         controls: NoVideoControls,
+                        subtitleViewConfiguration: const SubtitleViewConfiguration(visible: false),
                         fill: Colors.black,
                       ),
                     ),
+                    // The secondary track is a timing reference, never a second visible caption.
+                    IgnorePointer(child: _PrimaryCaptions(player: player, key: ObjectKey(player))),
                     if (!ready) _loading(),
                     // Big files can take a while to fill mpv's cache after playback has nominally started.
                     if (ready && (buffering || duration == Duration.zero))
@@ -1572,3 +1736,27 @@ class _CountdownPill extends StatelessWidget {
   );
 }
 
+
+class _PrimaryCaptions extends StatelessWidget {
+  const _PrimaryCaptions({required this.player, super.key});
+  final Player player;
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<String>(
+    stream: player.stream.subtitle.map((v) => v.firstOrNull ?? '').distinct(),
+    initialData: player.state.subtitle.firstOrNull,
+    builder: (_, snap) {
+      final line = snap.data?.trim() ?? '';
+      if (line.isEmpty) return const SizedBox.shrink();
+      const style = SubtitleViewConfiguration();
+      return LayoutBuilder(builder: (_, size) => Align(
+        alignment: Alignment.bottomCenter,
+        child: Padding(
+          padding: style.padding,
+          child: Text(line, style: style.style, textAlign: style.textAlign,
+            textScaler: TextScaler.linear(math.sqrt((size.maxWidth * size.maxHeight / (1920 * 1080)).clamp(0.0, 1.0)))),
+        ),
+      ));
+    },
+  );
+}

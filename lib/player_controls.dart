@@ -5,6 +5,17 @@ import 'main.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
+// Menu visibility is independent of the transport controls fading out.
+MouseCursor playbackCursor({
+  required bool playing,
+  required bool hud,
+  bool tracks = false,
+  bool sources = false,
+  bool volume = false,
+  bool buffering = false,
+  bool overlay = false,
+}) => playing && !hud && !tracks && !sources && !volume && !buffering && !overlay ? SystemMouseCursors.none : SystemMouseCursors.basic;
+
 /// The light green a focused control turns, as on keys and pills.
 const _focused = Color(0xffd5ff91);
 
@@ -44,7 +55,10 @@ class PlayerButton extends StatelessWidget {
                 Icon(icon, size: 19, color: active ? ink : white),
                 if (label != null) ...[
                   const SizedBox(width: 7),
-                  Text(label!, style: text(13, color: active ? ink : white, weight: FontWeight.w500)),
+                  Text(
+                    label!,
+                    style: text(13, color: active ? ink : white, weight: FontWeight.w500),
+                  ),
                 ],
               ],
             ),
@@ -56,7 +70,11 @@ class PlayerButton extends StatelessWidget {
               child: Container(
                 width: 8,
                 height: 8,
-                decoration: BoxDecoration(color: green, shape: BoxShape.circle, border: Border.all(color: ink, width: 1.5)),
+                decoration: BoxDecoration(
+                  color: green,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: ink, width: 1.5),
+                ),
               ),
             ),
         ],
@@ -77,10 +95,17 @@ class TrackPanel extends StatefulWidget {
     required this.subtitleSelected,
     required this.onAudio,
     required this.onSubtitle,
+    this.delayMs = 0,
+    this.onDelay,
+    this.onSync,
+    this.syncLabel = 'Auto-sync',
     required this.onClose,
   });
   final List<String> audio, subtitles;
-  final int audioSelected, subtitleSelected;
+  final int audioSelected, subtitleSelected, delayMs;
+  final ValueChanged<int>? onDelay;
+  final VoidCallback? onSync;
+  final String syncLabel;
   final ValueChanged<int> onAudio, onSubtitle;
   final VoidCallback onClose;
 
@@ -89,6 +114,25 @@ class TrackPanel extends StatefulWidget {
 }
 
 class _TrackPanelState extends State<TrackPanel> {
+  final timing = List.generate(4, (i) => FocusNode(debugLabel: 'Timing $i'));
+  List<FocusNode> get buttons => widget.onDelay == null ? [] : timing.skip(widget.onSync == null ? 1 : 0).toList();
+
+  @override
+  void didUpdateWidget(TrackPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    void resize(List<FocusNode> nodes, int count, String label) {
+      while (nodes.length > count) {
+        nodes.removeLast().dispose();
+      }
+      while (nodes.length < count) {
+        nodes.add(FocusNode(debugLabel: '$label ${nodes.length}'));
+      }
+    }
+
+    resize(audioFocus, widget.audio.length, 'Audio');
+    resize(subtitleFocus, widget.subtitles.length, 'Subtitle');
+  }
+
   late final audioFocus = List.generate(widget.audio.length, (i) => FocusNode(debugLabel: 'Audio $i'));
   late final subtitleFocus = List.generate(widget.subtitles.length, (i) => FocusNode(debugLabel: 'Subtitle $i'));
 
@@ -104,7 +148,7 @@ class _TrackPanelState extends State<TrackPanel> {
 
   @override
   void dispose() {
-    for (final n in [...audioFocus, ...subtitleFocus]) {
+    for (final n in [...audioFocus, ...subtitleFocus, ...timing]) {
       n.dispose();
     }
     super.dispose();
@@ -113,15 +157,33 @@ class _TrackPanelState extends State<TrackPanel> {
   KeyEventResult _key(FocusNode _, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final k = e.logicalKey;
+    final actions = buttons;
+    final index = actions.indexWhere((n) => n.hasFocus);
+    if (index >= 0) {
+      if (k == LogicalKeyboardKey.arrowUp) {
+        if (subtitleFocus.isNotEmpty) subtitleFocus[widget.subtitleSelected.clamp(0, subtitleFocus.length - 1)].requestFocus();
+      } else if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+        actions[(index + (k == LogicalKeyboardKey.arrowLeft ? -1 : 1)).clamp(0, actions.length - 1)].requestFocus();
+      } else if (k != LogicalKeyboardKey.arrowDown) {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
     final inAudio = audioFocus.any((n) => n.hasPrimaryFocus);
     final column = inAudio ? audioFocus : subtitleFocus;
     final at = column.indexWhere((n) => n.hasPrimaryFocus);
     if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.arrowDown) {
+      if (at == column.length - 1 && k == LogicalKeyboardKey.arrowDown && actions.isNotEmpty) {
+        actions.first.requestFocus();
+        return KeyEventResult.handled;
+      }
       if (at >= 0) {
         final next = (at + (k == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, column.length - 1);
         column[next].requestFocus();
         final ctx = column[next].context;
-        if (ctx != null) Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 120), alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+        if (ctx != null) {
+          Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 120), alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+        }
       }
       return KeyEventResult.handled;
     }
@@ -147,10 +209,7 @@ class _TrackPanelState extends State<TrackPanel> {
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(2, 2, 6, 20),
-            children: [
-              for (var i = 0; i < names.length; i++)
-                _TrackRow(name: names[i], selected: i == selected, focusNode: nodes[i], onTap: () => pick(i)),
-            ],
+            children: [for (var i = 0; i < names.length; i++) _TrackRow(name: names[i], selected: i == selected, focusNode: nodes[i], onTap: () => pick(i))],
           ),
         ),
       ],
@@ -160,11 +219,16 @@ class _TrackPanelState extends State<TrackPanel> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final width = (size.width * .52).clamp(400.0, 620.0);
+    final width = (size.width * .52).clamp(400.0, 620.0).clamp(0.0, size.width);
+    final ms = widget.delayMs;
+    final change = widget.onDelay;
     return Stack(
       children: [
         Positioned.fill(
-          child: GestureDetector(onTap: widget.onClose, child: const ColoredBox(color: Color(0x8c000000))),
+          child: GestureDetector(
+            onTap: widget.onClose,
+            child: const ColoredBox(color: Color(0x8c000000)),
+          ),
         ),
         Positioned(
           top: 0,
@@ -179,12 +243,45 @@ class _TrackPanelState extends State<TrackPanel> {
                 border: Border(left: BorderSide(color: Color(0x1ff4f8f1))),
               ),
               padding: const EdgeInsets.fromLTRB(18, 30, 16, 0),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Column(
                 children: [
-                  _column('Audio', widget.audio, widget.audioSelected, audioFocus, widget.onAudio),
-                  const SizedBox(width: 14),
-                  _column('Subtitles', widget.subtitles, widget.subtitleSelected, subtitleFocus, widget.onSubtitle),
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _column('Audio', widget.audio, widget.audioSelected, audioFocus, widget.onAudio),
+                        const SizedBox(width: 14),
+                        _column('Subtitles', widget.subtitles, widget.subtitleSelected, subtitleFocus, widget.onSubtitle),
+                      ],
+                    ),
+                  ),
+                  if (change != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          children: [
+                            if (widget.onSync != null)
+                              PlayerButton(icon: Icons.sync, label: widget.syncLabel, focusNode: timing[0], onTap: widget.onSync!)
+                            else
+                              Text('Subtitle timing', style: text(13)),
+                            const SizedBox(width: 12),
+                            PlayerButton(icon: Icons.remove, tooltip: 'Show 0.1 s earlier', focusNode: timing[1], onTap: () => change(ms - 100)),
+                            SizedBox(
+                              width: 76,
+                              child: Text(
+                                '${ms > 0 ? '+' : ''}${(ms / 1000).toStringAsFixed(ms % 100 == 0 ? 1 : 3)} s',
+                                textAlign: TextAlign.center,
+                                style: text(13),
+                              ),
+                            ),
+                            PlayerButton(icon: Icons.add, tooltip: 'Show 0.1 s later', focusNode: timing[2], onTap: () => change(ms + 100)),
+                            PlayerButton(icon: Icons.restart_alt, tooltip: 'Reset timing', focusNode: timing[3], onTap: () => change(0)),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

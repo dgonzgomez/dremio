@@ -885,20 +885,22 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final open = section;
-    return PopScope(
-      // Back from a category returns to the overview; from the overview it leaves Settings.
-      canPop: open == null,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) backToOverview();
-      },
-      child: Screen(
+    return Screen(
+        onBack: open == null ? null : () {
+          if (addonEditing && !checking) return closeAddon();
+          if (lbEditing != null && !lbBusy) {
+            lbEdit(null);
+            categoryFocus[open]?.requestFocus();
+            return;
+          }
+          backToOverview();
+        },
         child: Focus(
           canRequestFocus: false,
           skipTraversal: true,
           onKeyEvent: _keys,
           child: open == null ? _overview() : _page(open),
         ),
-      ),
     );
   }
 }
