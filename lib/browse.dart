@@ -49,6 +49,17 @@ class Screen extends StatefulWidget {
 
 class _ScreenState extends State<Screen> {
   final rail = GlobalKey<_SideRailState>();
+
+  /// Left with nothing further left on the page opens the sidebar. Controls that handle Left themselves never get here.
+  KeyEventResult _edge(FocusNode scope, KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
+    final at = FocusManager.instance.primaryFocus;
+    final context = at?.context;
+    if (at == null || context == null || context.findAncestorStateOfType<EditableTextState>() != null) return KeyEventResult.ignored;
+    if (scope.traversalDescendants.isEmpty || !at.focusInDirection(TraversalDirection.left)) rail.currentState?._enter();
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) => Actions(
     actions: {
@@ -58,6 +69,14 @@ class _ScreenState extends State<Screen> {
           return null;
         },
       ),
+      // macOS reports Escape in a text field as a dismiss rather than a key press.
+      if (desktop)
+        DismissIntent: CallbackAction<DismissIntent>(
+          onInvoke: (_) {
+            goBack();
+            return null;
+          },
+        ),
     },
     child: Scaffold(
       backgroundColor: ink,
@@ -65,7 +84,7 @@ class _ScreenState extends State<Screen> {
         policy: ReadingOrderTraversalPolicy(),
         child: Stack(
           children: [
-            Positioned.fill(child: FocusScope(autofocus: true, child: widget.child)),
+            Positioned.fill(child: FocusScope(autofocus: true, onKeyEvent: _edge, child: widget.child)),
             if (Platform.isMacOS)
               const Positioned(
                 left: railWidth,
@@ -168,6 +187,10 @@ class _SideRailState extends State<SideRail> {
 
   KeyEventResult _railKey(FocusNode scope, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    // Holding Enter on Lookback must not also pick the decade that slides in under it.
+    if (event is KeyRepeatEvent && {LogicalKeyboardKey.enter, LogicalKeyboardKey.numpadEnter, LogicalKeyboardKey.select, LogicalKeyboardKey.space, LogicalKeyboardKey.gameButtonA}.contains(event.logicalKey)) {
+      return KeyEventResult.handled;
+    }
     if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
       _leave();
       return KeyEventResult.handled;
@@ -209,6 +232,8 @@ class _SideRailState extends State<SideRail> {
       _dismiss();
       return;
     }
+    // Hand focus back first, so returning lands on the page rather than in an open sidebar.
+    _leave();
     if (name == 'Search') {
       openSearch(context);
     } else {
@@ -258,6 +283,7 @@ class _SideRailState extends State<SideRail> {
               .where(
                 (n) =>
                     n is! FocusScopeNode &&
+                    n is! ShelfActionNode &&
                     n.canRequestFocus &&
                     !n.skipTraversal &&
                     n.context != null &&
@@ -345,7 +371,10 @@ class _SideRailState extends State<SideRail> {
             }
           },
           child: MouseRegion(
-          onEnter: (_) => setState(() => hovered = true),
+          onEnter: (_) => setState(() {
+            hovered = true;
+            parked = false;
+          }),
           onExit: (_) => setState(() {
             hovered = false;
             if (!focused) decades = false;
@@ -608,16 +637,24 @@ class BrowseView extends StatefulWidget {
 
 class _BrowseViewState extends State<BrowseView> {
   final catalog = Catalog.instance;
+  final playback = Store.instance.playbackChanges;
 
   @override
   void initState() {
     super.initState();
     catalog.addListener(_changed);
+    playback.addListener(_played);
+  }
+
+  /// Playing from the banner or Search must update Continue Watching too, not just playing from a row.
+  void _played() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     catalog.removeListener(_changed);
+    playback.removeListener(_played);
     super.dispose();
   }
 
@@ -670,6 +707,10 @@ class _BrowseViewState extends State<BrowseView> {
           : Shelf(
               title: title,
               items: visible,
+              more: () => candidates,
+              onReturn: () {
+                if (mounted) setState(() {});
+              },
               filter: false,
               continueWatching: continueWatching,
               onOpen: continueWatching
@@ -762,7 +803,9 @@ class _LookbackViewState extends State<LookbackView> {
             children: [
               Text('Couldn’t load the ${d}s.', style: text(16, color: muted)),
               const SizedBox(height: 20),
-              Pill(label: 'Try again', primary: true, onTap: () => setState(() => loading = catalog.loadDecade(d))),
+              Pill(label: 'Try again', primary: true, onTap: () => setState(() {
+                loading = catalog.loadDecade(d);
+              })),
             ],
           ),
         );
@@ -787,7 +830,7 @@ class _LookbackViewState extends State<LookbackView> {
       Shelf shelf(String title, Iterable<Meta> items, {bool family = false}) {
         final fresh = lookbackRow(items, used, family: family);
         for (final m in fresh) { reserveTitle(used, m); }
-        return Shelf(title: title, items: fresh, filter: false, onOpen: open);
+        return Shelf(title: title, items: fresh, more: () => items, filter: false, onOpen: open);
       }
 
       final rng = Catalog.daily(d + 1);
@@ -821,6 +864,24 @@ class LibraryView extends StatefulWidget {
 }
 
 class _LibraryViewState extends State<LibraryView> {
+  final changes = Store.instance.playbackChanges;
+
+  @override
+  void initState() {
+    super.initState();
+    changes.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    changes.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = Catalog.instance.library();

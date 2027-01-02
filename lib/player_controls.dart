@@ -141,9 +141,19 @@ class _TrackPanelState extends State<TrackPanel> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final start = audioFocus.isNotEmpty ? audioFocus[widget.audioSelected.clamp(0, audioFocus.length - 1)] : subtitleFocus.firstOrNull;
-      start?.requestFocus();
+      if (subtitleFocus.isNotEmpty) _show(_inUse(subtitleFocus, widget.subtitleSelected), focus: audioFocus.isEmpty);
+      if (audioFocus.isNotEmpty) _show(_inUse(audioFocus, widget.audioSelected));
     });
+  }
+
+  FocusNode _inUse(List<FocusNode> column, int selected) => column[selected.clamp(0, column.length - 1)];
+
+  /// Scrolls a row into view and focuses it: centered when jumping to the track in use, otherwise only as far as needed.
+  void _show(FocusNode node, {bool focus = true, ScrollPositionAlignmentPolicy policy = ScrollPositionAlignmentPolicy.explicit}) {
+    if (focus) node.requestFocus();
+    final ctx = node.context;
+    if (ctx == null || !ctx.mounted) return;
+    Scrollable.ensureVisible(ctx, alignment: .5, duration: const Duration(milliseconds: 120), alignmentPolicy: policy);
   }
 
   @override
@@ -161,7 +171,7 @@ class _TrackPanelState extends State<TrackPanel> {
     final index = actions.indexWhere((n) => n.hasFocus);
     if (index >= 0) {
       if (k == LogicalKeyboardKey.arrowUp) {
-        if (subtitleFocus.isNotEmpty) subtitleFocus[widget.subtitleSelected.clamp(0, subtitleFocus.length - 1)].requestFocus();
+        if (subtitleFocus.isNotEmpty) _show(_inUse(subtitleFocus, widget.subtitleSelected));
       } else if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
         actions[(index + (k == LogicalKeyboardKey.arrowLeft ? -1 : 1)).clamp(0, actions.length - 1)].requestFocus();
       } else if (k != LogicalKeyboardKey.arrowDown) {
@@ -178,21 +188,18 @@ class _TrackPanelState extends State<TrackPanel> {
         return KeyEventResult.handled;
       }
       if (at >= 0) {
-        final next = (at + (k == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, column.length - 1);
-        column[next].requestFocus();
-        final ctx = column[next].context;
-        if (ctx != null) {
-          Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 120), alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
-        }
+        final up = k == LogicalKeyboardKey.arrowUp;
+        final next = (at + (up ? -1 : 1)).clamp(0, column.length - 1);
+        _show(column[next], policy: up ? ScrollPositionAlignmentPolicy.keepVisibleAtStart : ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
       }
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.arrowLeft && !inAudio && audioFocus.isNotEmpty) {
-      audioFocus[widget.audioSelected.clamp(0, audioFocus.length - 1)].requestFocus();
+      _show(_inUse(audioFocus, widget.audioSelected));
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.arrowRight && inAudio && subtitleFocus.isNotEmpty) {
-      subtitleFocus[widget.subtitleSelected.clamp(0, subtitleFocus.length - 1)].requestFocus();
+      _show(_inUse(subtitleFocus, widget.subtitleSelected));
       return KeyEventResult.handled;
     }
     return k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight ? KeyEventResult.handled : KeyEventResult.ignored;
@@ -207,9 +214,13 @@ class _TrackPanelState extends State<TrackPanel> {
           child: Text(title, style: text(17, weight: FontWeight.w500)),
         ),
         Expanded(
-          child: ListView(
+          // Every row stays built (not a lazy list): focus can't move to a row that doesn't exist yet.
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(2, 2, 6, 20),
-            children: [for (var i = 0; i < names.length; i++) _TrackRow(name: names[i], selected: i == selected, focusNode: nodes[i], onTap: () => pick(i))],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [for (var i = 0; i < names.length; i++) _TrackRow(name: names[i], selected: i == selected, focusNode: nodes[i], onTap: () => pick(i))],
+            ),
           ),
         ),
       ],

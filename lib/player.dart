@@ -70,8 +70,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     muteFocus,
     if (desktop) volumeFocus,
     if (desktop) fullscreenFocus,
-  ].where((n) => n.context != null).toList();
+  ].where((n) => n.context?.mounted ?? false).toList();
   List<FocusNode> get overlayNodes => [skipFocus, nextFocus, creditsFocus];
+
+  /// Whether the open menu was opened from its focused button (remote or keyboard) rather than by mouse.
+  /// After a mouse click focus goes back to the video, so Space, arrows and F don't land on the button.
+  bool fromButton = true;
+  FocusNode _opener(FocusNode button) => fromButton ? button : focus;
 
   void _focusHud(FocusNode target) {
     _poke();
@@ -202,7 +207,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       player.stream.playing.listen((p) {
         if (closed) return;
         setState(() => playing = p);
-        if (showNext && store.autoplayNext) p ? countdown.forward() : countdown.stop();
+        if (showNext) _runCountdown();
         if (p) _onPlaying();
         if (!p && ready) _savePosition();
         _poke();
@@ -363,6 +368,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final current = ++attempt;
     final choice = choices[index];
     _stopSync();
+    _endScrub();
     delayMs = 0;
     selectedSid = null;
     addedCaptions.clear();
@@ -385,7 +391,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     steady.reset();
     // While a source starts, the remote can reach "Choose source" right away.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !ready && !showSources && loadingSourcesFocus.context != null && (focus.hasPrimaryFocus || errorFocus.hasFocus)) {
+      if (!desktop && mounted && !ready && !showSources && loadingSourcesFocus.context != null && (focus.hasPrimaryFocus || errorFocus.hasFocus)) {
         loadingSourcesFocus.requestFocus();
       }
     });
@@ -538,9 +544,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       skipping = skip;
       showNext = next;
     });
-    if (next && store.autoplayNext && !countdown.isAnimating && countdown.value == 0 && playing) {
-      countdown.forward(from: 0);
-    } else if (!next) {
+    if (next) {
+      _runCountdown();
+    } else {
       countdown
         ..stop()
         ..value = 0;
@@ -553,6 +559,15 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       });
     } else if (target == null && focusWasOnOverlay) {
       focus.requestFocus();
+    }
+  }
+
+  /// Autoplay waits while paused, and while a menu covers the next-episode card.
+  void _runCountdown() {
+    if (showNext && store.autoplayNext && playing && !showTracks && !showSources) {
+      if (!countdown.isAnimating) countdown.forward();
+    } else {
+      countdown.stop();
     }
   }
 
@@ -576,7 +591,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final next = upNext;
     if (closed || next == null) return;
     if (!completed) store.saveProgress(video, 0, 0);
-    scrubTimer?.cancel();
+    _endScrub();
     countdown
       ..stop()
       ..value = 0;
@@ -654,7 +669,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   void _toggle() {
     if (!ready) return;
-    if (showVolume) return _closeVolume();
     if (scrubTarget != null) return _commitScrub();
     player.playOrPause();
     _poke();
@@ -708,6 +722,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
 
   void _preview(Duration target) {
     if (!mounted || scrubTarget == null) return;
+    // Showing the very end would count as finishing the video; only go there once the spot is chosen.
+    if (duration - target < const Duration(seconds: 3)) return;
     previewed = target;
     watchdog.seeking(playbackClock.elapsed, target);
     player.seek(target);
@@ -717,6 +733,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     scrubTimer?.cancel();
     previewTimer?.cancel();
     ramp.reset();
+    scrubResume = false;
     scrubFrom = null;
     previewed = null;
   }
@@ -790,6 +807,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   List<SubtitleTrack> get _subtitleTracks => player.state.tracks.subtitle.where((t) => t.id != 'auto').toList();
 
   int delayMs = 0;
+  /// The timing to go back to when an auto-sync is cancelled or fails.
+  int syncFrom = 0;
   String? selectedSid;
   String syncLabel = 'Auto-sync';
   SubtitleMatch? matching;
@@ -848,9 +867,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final native = player.platform;
     if (native is! NativePlayer) return;
     if (matching != null) {
-      setState(_stopSync);
+      _timing(syncFrom);
       return;
     }
+    // Match against the file's own times: with a delay already applied the result would be off by it.
+    syncFrom = delayMs;
+    if (delayMs != 0) _timing(0);
     final match = SubtitleMatch();
     setState(() {
       matching = match;
@@ -858,10 +880,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     });
     void fail() {
       if (closed || matching != match) return;
-      setState(() {
-        _stopSync();
-        syncLabel = 'Retry sync';
-      });
+      _timing(syncFrom, label: 'Retry sync');
     }
     syncTimeout = Timer(const Duration(seconds: 90), fail);
     try {
@@ -891,10 +910,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   Future<void> _tracks() async {
     if (!ready) return;
     hideTimer?.cancel();
+    menuOpened = playbackClock.elapsed;
+    fromButton = !desktop || tracksFocus.hasFocus;
     setState(() {
       showVolume = false;
       showTracks = true;
     });
+    _runCountdown();
     final native = player.platform;
     if (native is! NativePlayer) return;
     final current = attempt;
@@ -908,7 +930,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   void _closeTracks() {
     if (!showTracks) return;
     setState(() => showTracks = false);
-    _focusHud(tracksFocus);
+    _runCountdown();
+    _focusHud(_opener(tracksFocus));
   }
 
   Widget _trackPanel() {
@@ -927,28 +950,38 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       onSync: reference == null ? null : () => _sync(reference),
       onAudio: (i) => player.setAudioTrack(audio[i]),
       onSubtitle: (i) => _selectSubtitle(subtitles[i]),
-      onClose: _closeTracks,
+      onClose: () => _clickAway(_closeTracks),
     );
+  }
+
+  /// The second click of a double-click on a menu's button lands on the backdrop that just opened; ignore it.
+  Duration menuOpened = Duration.zero;
+  void _clickAway(VoidCallback close) {
+    if (playbackClock.elapsed - menuOpened > kDoubleTapTimeout) close();
   }
 
   void _sources() {
     if (choices.isEmpty) return;
     hideTimer?.cancel();
+    menuOpened = playbackClock.elapsed;
+    fromButton = !desktop || sourcesFocus.hasFocus || loadingSourcesFocus.hasFocus;
     setState(() {
       showVolume = false;
       showSources = true;
     });
+    _runCountdown();
   }
 
   void _closeSources() {
     if (!showSources) return;
     setState(() => showSources = false);
+    _runCountdown();
     if (ready) {
-      _focusHud(sourcesFocus);
+      _focusHud(_opener(sourcesFocus));
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        (loadingSourcesFocus.context != null ? loadingSourcesFocus : focus).requestFocus();
+        (fromButton && loadingSourcesFocus.context != null ? loadingSourcesFocus : focus).requestFocus();
       });
     }
   }
@@ -958,7 +991,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
     final same = i == index && ready && error == null;
     setState(() => showSources = false);
     if (same) {
-      _focusHud(sourcesFocus);
+      _runCountdown();
+      _focusHud(_opener(sourcesFocus));
       return;
     }
     _savePosition();
@@ -971,6 +1005,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   /// The volume card above the volume button: mute and Dialogue boost.
   void _openVolume() {
     hideTimer?.cancel();
+    fromButton = !desktop || muteFocus.hasFocus;
     setState(() => showVolume = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && muteRow.context != null) muteRow.requestFocus();
@@ -980,7 +1015,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   void _closeVolume() {
     if (!showVolume) return;
     setState(() => showVolume = false);
-    _focusHud(muteFocus);
+    _focusHud(_opener(muteFocus));
   }
 
   void _toggleDialogueBoost() {
@@ -1021,6 +1056,30 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       k == LogicalKeyboardKey.enter ||
       k == LogicalKeyboardKey.gameButtonA;
 
+  /// Keys that switch something: holding them down must not switch it back and forth.
+  static final _switches = {
+    LogicalKeyboardKey.space,
+    LogicalKeyboardKey.keyK,
+    LogicalKeyboardKey.keyF,
+    LogicalKeyboardKey.keyM,
+    LogicalKeyboardKey.select,
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.gameButtonA,
+    LogicalKeyboardKey.mediaPlayPause,
+    LogicalKeyboardKey.mediaPlay,
+    LogicalKeyboardKey.mediaPause,
+  };
+
+  static final _letters = {
+    LogicalKeyboardKey.keyF,
+    LogicalKeyboardKey.keyK,
+    LogicalKeyboardKey.keyM,
+    LogicalKeyboardKey.keyJ,
+    LogicalKeyboardKey.keyL,
+    LogicalKeyboardKey.keyS,
+    LogicalKeyboardKey.keyN,
+  };
+
   KeyEventResult _key(FocusNode node, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -1034,6 +1093,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       }
     }
     if (showTracks || showSources) return KeyEventResult.ignored;
+    if (repeat && _switches.contains(k)) return KeyEventResult.handled;
     if (k == LogicalKeyboardKey.mediaPlayPause ||
         k == LogicalKeyboardKey.mediaPlay ||
         k == LogicalKeyboardKey.mediaPause) {
@@ -1049,7 +1109,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
       _nudge(-1, repeat: repeat, floor: 30);
       return KeyEventResult.handled;
     }
-    if (!focus.hasPrimaryFocus) {
+    // The letter shortcuts work wherever focus is; nothing in the player takes typing.
+    if (!focus.hasPrimaryFocus && !(desktop && _letters.contains(k))) {
       if (desktop || !inControls) return KeyEventResult.ignored;
       return playerControlStep(
         k,
@@ -1241,24 +1302,33 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                 if (e is PointerScrollEvent) _scrollVolume(e.scrollDelta.dy);
               },
               onPointerPanZoomUpdate: (e) => _scrollVolume(-e.localPanDelta.dy),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: showSources || showTracks ? null : _toggle,
-                onDoubleTap: showSources || showTracks || showVolume ? null : () => _setFullscreen(!fullscreen),
-                child: Stack(
+              child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    RepaintBoundary(
-                      child: Video(
-                        key: ObjectKey(controller),
-                        controller: controller,
-                        controls: NoVideoControls,
-                        subtitleViewConfiguration: const SubtitleViewConfiguration(visible: false),
-                        fill: Colors.black,
+                    // Only the picture itself takes clicks and double-clicks. Around the controls, its double-click
+                    // would delay every button by 300 ms and turn two quick presses into a full-screen switch.
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: showVolume ? _closeVolume : _toggle,
+                      onDoubleTap: showVolume ? null : () => _setFullscreen(!fullscreen),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          RepaintBoundary(
+                            child: Video(
+                              key: ObjectKey(controller),
+                              controller: controller,
+                              controls: NoVideoControls,
+                              subtitleViewConfiguration: const SubtitleViewConfiguration(visible: false),
+                              fill: Colors.black,
+                            ),
+                          ),
+                          // The secondary track is a timing reference, never a second visible caption.
+                          IgnorePointer(child: _PrimaryCaptions(player: player, key: ObjectKey(player))),
+                          if (!ready) const ColoredBox(color: Color(0xf0070c09)),
+                        ],
                       ),
                     ),
-                    // The secondary track is a timing reference, never a second visible caption.
-                    IgnorePointer(child: _PrimaryCaptions(player: player, key: ObjectKey(player))),
                     if (!ready) _loading(),
                     // Big files can take a while to fill mpv's cache after playback has nominally started.
                     if (ready && (buffering || duration == Duration.zero))
@@ -1287,12 +1357,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                               ? 'Playing'
                               : 'Starting',
                           onPick: _pickSource,
-                          onClose: _closeSources,
+                          onClose: () => _clickAway(_closeSources),
                         ),
                       ),
                   ],
                 ),
-              ),
             ),
           ),
         ),
@@ -1301,7 +1370,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
   }
 
   Widget _loading() => Container(
-    color: const Color(0xf0070c09),
     alignment: Alignment.center,
     child: Column(
       mainAxisSize: MainAxisSize.min,
@@ -1503,14 +1571,24 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
           right: 0,
           top: 0,
           height: 90,
-          child: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0x99070c09), Color(0x00070c09)],
+          child: const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x99070c09), Color(0x00070c09)],
+                ),
               ),
             ),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          height: 90,
+          child: Container(
             alignment: Alignment.topLeft,
             padding: EdgeInsets.fromLTRB(desktop ? lead - 8 : lead, 20, 36, 0),
             child: Row(
@@ -1621,7 +1699,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener, SingleTick
                             icon: Icons.skip_next_rounded,
                             label: 'Next Episode',
                             focusNode: nextEpisodeFocus,
-                            tooltip: 'Next episode  (N)',
+                            tooltip: showNext ? 'Next episode  (N)' : 'Next episode',
                             onTap: _playNext,
                           ),
                         ],

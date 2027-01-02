@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'skip_segments.dart';
@@ -88,6 +89,21 @@ class _TimelineState extends State<Timeline> {
   static const inset = 8.0, height = 22.0;
   Duration? hover;
 
+  /// Where a drag is now. Kept here because a quick drag can end before the player rebuilds with its new target.
+  Duration? drag;
+
+  void _drag(double dx, double width) {
+    final t = drag = _at(dx, width);
+    widget.onScrub?.call(t);
+  }
+
+  @override
+  void didUpdateWidget(Timeline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Cancelled with Escape mid-drag: letting go shouldn't seek.
+    if (oldWidget.target != null && widget.target == null) drag = null;
+  }
+
   Duration _at(double dx, double width) {
     final total = widget.duration.inMilliseconds;
     final f = ((dx - inset) / math.max(1, width - inset * 2)).clamp(0.0, 1.0);
@@ -105,11 +121,15 @@ class _TimelineState extends State<Timeline> {
         onExit: (_) => setState(() => hover = null),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          // Not the trackpad: a two-finger scroll here is for the volume, not a seek to the pointer.
+          supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch, PointerDeviceKind.stylus},
           onTapUp: total > 0 ? (e) => widget.onSeek?.call(_at(e.localPosition.dx, width)) : null,
-          onHorizontalDragUpdate: total > 0 ? (e) => widget.onScrub?.call(_at(e.localPosition.dx, width)) : null,
+          onHorizontalDragStart: total > 0 ? (e) => _drag(e.localPosition.dx, width) : null,
+          onHorizontalDragUpdate: total > 0 ? (e) => _drag(e.localPosition.dx, width) : null,
           onHorizontalDragEnd: total > 0
               ? (_) {
-                  final t = widget.target;
+                  final t = drag;
+                  drag = null;
                   if (t != null) widget.onSeek?.call(t);
                 }
               : null,

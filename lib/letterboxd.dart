@@ -139,8 +139,11 @@ class Letterboxd {
 
   /// Adds everyone you follow on Letterboxd; returns how many were new.
   Future<int> importFollowing() async {
+    final me = user;
+    final found = await following(me);
+    if (user != me) return 0; // Unlinked or switched meanwhile.
     final current = friends;
-    final added = (await following(user)).where((m) => !current.any((f) => f.username == m.username)).toList();
+    final added = found.where((m) => !current.any((f) => f.username == m.username)).toList();
     friends = [...current, ...added];
     return added.length;
   }

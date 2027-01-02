@@ -100,6 +100,7 @@ class Store {
     for (final g in genres(m)) {
       setInt('genre:$g', (getInt('genre:$g') + (add ? 1 : -1)).clamp(0, 1 << 30));
     }
+    playbackChanges.value++;
   }
 
   void remember(Meta m) {

@@ -400,7 +400,7 @@ class Catalog extends ChangeNotifier {
     return out;
   }
 
-  List<Meta> similar(Meta meta, [int count = 20]) {
+  List<Meta> similar(Meta meta, [int? count = 20]) {
     _index();
     final id = str(meta, 'id'), want = genres(meta).toSet();
     if (want.isEmpty) return const [];
@@ -415,7 +415,8 @@ class Catalog extends ChangeNotifier {
       out.add(m);
     }
     out.sort((a, b) => value[str(b, 'id')]!.compareTo(value[str(a, 'id')]!));
-    return distinctPicks(out, {}).take(count).toList();
+    final matches = distinctPicks(out, {});
+    return (count == null ? matches : matches.take(count)).toList();
   }
 
   static List<Meta> wide(List<Meta> list, Set<String> skip, int count) => list.where((m) => Catalog.instance.hasArtwork(m) && Catalog.instance.hasArtwork(m, background: true) && !skip.contains(str(m, 'id'))).take(count).toList();

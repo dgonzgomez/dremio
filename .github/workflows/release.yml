@@ -43,12 +43,12 @@ jobs:
       - run: flutter build windows --release
       - name: Check Windows player, pointer, navigation and updater
         run: flutter test --no-pub --reporter expanded
-      - name: Check Windows update and recovery
-        shell: powershell
-        run: ./test/windows_updater_integration.ps1
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dremio-windows-x64.zip
+      - name: Check Windows update and recovery
+        shell: powershell
+        run: ./test/windows_updater_integration.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Dremio-windows-x64

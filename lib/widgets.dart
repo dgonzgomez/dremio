@@ -8,13 +8,16 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import 'artwork_cache.dart';
 import 'catalog.dart';
+import 'main.dart' show currentPage;
 import 'remote_navigation.dart';
+import 'routes.dart';
 import 'store.dart';
+import 'show_all.dart';
 import 'theme.dart';
 
 /// Focus or hover lifts the child like a hovering UFO: slight scale, gentle bob.
 class Lift extends StatefulWidget {
-  const Lift({super.key, required this.builder, this.onTap, this.onKey, this.focusNode, this.autofocus = false, this.scale = 1.045, this.onFocus, this.focusOnHover = false});
+  const Lift({super.key, required this.builder, this.onTap, this.onKey, this.focusNode, this.autofocus = false, this.scale = 1.045, this.onFocus, this.focusOnHover = false, this.focusOnTap = false});
   final Widget Function(BuildContext context, bool active) builder;
   final VoidCallback? onTap;
   final KeyEventResult Function(KeyEvent event)? onKey;
@@ -23,6 +26,9 @@ class Lift extends StatefulWidget {
   final double scale;
   final ValueChanged<bool>? onFocus;
   final bool focusOnHover;
+
+  /// Takes focus when clicked, so coming back from what it opened lands here.
+  final bool focusOnTap;
 
   @override
   State<Lift> createState() => _LiftState();
@@ -85,7 +91,12 @@ class _LiftState extends State<Lift> with SingleTickerProviderStateMixin {
           _update();
         },
         child: GestureDetector(
-          onTap: widget.onTap,
+          onTap: widget.onTap == null
+              ? null
+              : () {
+                  if (widget.focusOnTap) Focus.of(focusContext).requestFocus();
+                  widget.onTap!();
+                },
           behavior: HitTestBehavior.opaque,
           child: AnimatedBuilder(
             animation: _bob,
@@ -222,6 +233,22 @@ class Pill extends StatelessWidget {
     );
     return tooltip == null ? pill : Tooltip(message: tooltip!, waitDuration: const Duration(milliseconds: 600), child: pill);
   }
+}
+
+/// Back, on the page itself, so nobody has to open the sidebar to leave a screen.
+class PageBack extends StatelessWidget {
+  const PageBack({super.key, this.onTap});
+
+  /// Defaults to closing the screen.
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Pill(
+    icon: Icons.arrow_back_rounded,
+    tooltip: 'Back',
+    height: 44,
+    onTap: onTap ?? () => leavePage(context),
+  );
 }
 
 class Logo extends StatelessWidget {
@@ -367,7 +394,10 @@ String posterOf(Meta m) => str(m, 'poster').startsWith('https://') ? str(m, 'pos
 const posterNoteKey = 'posterNote', posterAvatarKey = 'posterAvatar';
 
 class PosterCard extends StatelessWidget {
-  const PosterCard({super.key, required this.meta, required this.width, required this.onOpen, this.showEpisode = false});
+  const PosterCard({super.key, required this.meta, required this.width, required this.onOpen, this.showEpisode = false, this.focusNode, this.autofocus = false, this.onKey, this.focusOnTap = false});
+  final FocusNode? focusNode;
+  final bool autofocus, focusOnTap;
+  final KeyEventResult Function(KeyEvent)? onKey;
   final bool showEpisode;
   final Meta meta;
   final double width;
@@ -383,6 +413,10 @@ class PosterCard extends StatelessWidget {
       width: width,
       child: Lift(
         onTap: onOpen,
+        focusOnTap: focusOnTap,
+        focusNode: focusNode,
+        autofocus: autofocus,
+        onKey: onKey,
         builder: (context, active) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -468,7 +502,11 @@ class PosterCard extends StatelessWidget {
 
 /// A titled horizontal row of posters, with arrow buttons for mouse users.
 class Shelf extends StatefulWidget {
-  const Shelf({super.key, required this.title, required this.items, required this.onOpen, this.filter = true, this.wheel = false, this.continueWatching = false});
+  const Shelf({super.key, required this.title, required this.items, required this.onOpen, this.filter = true, this.wheel = false, this.continueWatching = false, this.more, this.onReturn});
+  final Iterable<Meta> Function()? more;
+
+  /// Runs when the "Show all" grid closes, so a row can pick up what was watched from it.
+  final VoidCallback? onReturn;
   final String title;
   final List<Meta> items;
   final void Function(Meta) onOpen;
@@ -483,6 +521,8 @@ class Shelf extends StatefulWidget {
 
 class _ShelfState extends State<Shelf> {
   final _scroll = ScrollController();
+  final _all = ShelfActionNode();
+  FocusNode? _last;
   final _row = FocusNode(canRequestFocus: false, skipTraversal: true, debugLabel: 'Shelf');
   bool _hover = false;
 
@@ -495,6 +535,7 @@ class _ShelfState extends State<Shelf> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_onFocus);
+    _all.dispose();
     _row.dispose();
     _scroll.dispose();
     super.dispose();
@@ -503,7 +544,21 @@ class _ShelfState extends State<Shelf> {
   void _onFocus() {
     final focused = FocusManager.instance.primaryFocus;
     if (focused == null || !focused.ancestors.contains(_row)) return;
+    _last = focused;
     _reveal(focused);
+  }
+
+  void _returned() {
+    if (mounted) setState(() {});
+    widget.onReturn?.call();
+  }
+
+  /// From "Show all" back to the poster you came from, or the first one in view.
+  void _focusRow() {
+    final cards = _cards(_row);
+    if (cards.isEmpty) return;
+    final target = cards.contains(_last) ? _last! : cards.firstWhere((n) => n.rect.left >= railWidth, orElse: () => cards.first);
+    target.requestFocus();
   }
 
   void _page(int direction) {
@@ -542,6 +597,10 @@ class _ShelfState extends State<Shelf> {
 
   KeyEventResult _rowKey(FocusNode row, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.contextMenu || event.logicalKey == LogicalKeyboardKey.keyA) {
+      if (event is KeyDownEvent) _all.requestFocus();
+      return KeyEventResult.handled;
+    }
     final right = event.logicalKey == LogicalKeyboardKey.arrowRight;
     if (!right && event.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
     final cards = _cards(row);
@@ -558,7 +617,8 @@ class _ShelfState extends State<Shelf> {
 
   @override
   Widget build(BuildContext context) {
-    final items = (widget.filter ? Catalog.instance.playable(widget.items) : widget.items).take(20).toList();
+    final all = widget.filter ? Catalog.instance.playable(widget.items) : widget.items;
+    final items = all.take(20).toList();
     if (items.isEmpty) return const SizedBox.shrink();
     final width = posterWidth(context);
     final height = width * 1.48 + 34 + (widget.continueWatching || widget.items.any((m) => m[posterNoteKey] is String) ? 20 : 0);
@@ -569,8 +629,8 @@ class _ShelfState extends State<Shelf> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(gutter(context), 2, gutter(context), 0),
-            child: Text(widget.title, style: text(20, weight: FontWeight.w500)),
+            padding: EdgeInsets.fromLTRB(gutter(context), 2, 36, 0),
+            child: ShelfHeading(title: widget.title, items: all, more: widget.more, button: _all, onRow: _focusRow, onReturn: _returned, continueWatching: widget.continueWatching),
           ),
           SizedBox(
             height: height + 12,
@@ -582,6 +642,8 @@ class _ShelfState extends State<Shelf> {
                     focusNode: _row,
                     onKeyEvent: _rowKey,
                     child: SingleChildScrollView(
+                      // Rows far off screen are discarded; this brings each back where it was scrolled to.
+                      key: PageStorageKey('${currentPage.value}/${widget.title}'),
                       controller: _scroll,
                       scrollDirection: Axis.horizontal,
                       clipBehavior: Clip.none,
@@ -590,7 +652,7 @@ class _ShelfState extends State<Shelf> {
                         children: [
                           for (var i = 0; i < items.length; i++) ...[
                             if (i > 0) const SizedBox(width: 14),
-                            PosterCard(meta: items[i], width: width, showEpisode: widget.continueWatching, onOpen: () => widget.onOpen(items[i])),
+                            PosterCard(meta: items[i], width: width, showEpisode: widget.continueWatching, focusOnTap: true, onOpen: () => widget.onOpen(items[i])),
                           ],
                         ],
                       ),
@@ -598,8 +660,9 @@ class _ShelfState extends State<Shelf> {
                   ),
                 ),
                 if (_hover) ...[
+                  // Clear of the sidebar, which would take the click.
                   Positioned(
-                    left: 6,
+                    left: railWidth + 6,
                     top: 16,
                     bottom: 52,
                     child: _Arrow(icon: Icons.chevron_left, onTap: () => _page(-1)),
@@ -646,7 +709,7 @@ const double railWidth = 76;
 double gutter(BuildContext context) => railWidth + (MediaQuery.sizeOf(context).width < 900 ? 28 : 48);
 
 /// Height reserved for one shelf in the browse list. Keep in sync with [Shelf]'s layout.
-double shelfRowExtent(BuildContext context, {bool extra = false}) => posterWidth(context) * 1.48 + 62 + (extra ? 20 : 0) + MediaQuery.textScalerOf(context).scale(20) * 1.3;
+double shelfRowExtent(BuildContext context, {bool extra = false}) => posterWidth(context) * 1.48 + 70 + (extra ? 20 : 0) + MediaQuery.textScalerOf(context).scale(20) * 1.3;
 
 double posterWidth(BuildContext context) {
   final w = MediaQuery.sizeOf(context).width;
@@ -669,7 +732,7 @@ class PosterGrid extends StatelessWidget {
       child: Wrap(
         spacing: 14,
         runSpacing: 26,
-        children: [for (final m in items) PosterCard(meta: m, width: width, onOpen: () => onOpen(m))],
+        children: [for (final m in items) PosterCard(meta: m, width: width, focusOnTap: true, onOpen: () => onOpen(m))],
       ),
     );
   }

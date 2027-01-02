@@ -20,7 +20,34 @@ class Updater {
 
     static void Copy(string from, string to) {
         Directory.CreateDirectory(Path.GetDirectoryName(to));
-        File.Copy(from, to, true);
+        // Antivirus often holds a file for a moment after it is written.
+        for (int i = 0; ; i++) {
+            try { File.Copy(from, to, true); return; }
+            catch (IOException) { if (i >= 5) throw; }
+            catch (UnauthorizedAccessException) { if (i >= 5) throw; }
+            Thread.Sleep(400);
+        }
+    }
+
+    static bool Same(string a, string b) {
+        if (!File.Exists(b) || new FileInfo(a).Length != new FileInfo(b).Length) return false;
+        using (var x = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var y = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            int value;
+            do { value = x.ReadByte(); if (value != y.ReadByte()) return false; } while (value != -1);
+        }
+        return true;
+    }
+
+    static bool OtherWindowOpen(string exe, int parent) {
+        foreach (var other in Process.GetProcessesByName("Dremio")) {
+            using (other) {
+                try {
+                    if (other.Id != parent && String.Equals(other.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true;
+                } catch (Exception) {} // Already closed, or belongs to another user.
+            }
+        }
+        return false;
     }
 
     static void Clean(string path) {
@@ -71,10 +98,9 @@ class Updater {
                 foreach (var item in originals)
                     using (File.Open(Path.Combine(target, item), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {}
                 return;
-            } catch (IOException) {
-                if (i >= 29) throw;
-                Thread.Sleep(500);
-            }
+            } catch (IOException) { if (i >= 29) throw; }
+            catch (UnauthorizedAccessException) { if (i >= 29) throw; }
+            Thread.Sleep(500);
         }
     }
 
@@ -105,6 +131,8 @@ class Updater {
                     }
                     files.Add(item);
                 }
+                phase = "checking for other Dremio windows";
+                if (OtherWindowOpen(exe, parent.Id)) throw new IOException("Another Dremio window is open. Close it and try again.");
                 Step("ready", "waiting for Dremio to close");
                 var timer = Stopwatch.StartNew();
                 while (!File.Exists(Marker("commit"))) {
@@ -112,7 +140,11 @@ class Updater {
                     if (parent.WaitForExit(100) && !File.Exists(Marker("commit"))) return 2;
                 }
                 committed = true;
-                if (!parent.WaitForExit(30000)) throw new IOException("Dremio is still running.");
+                if (!parent.WaitForExit(15000)) {
+                    // It already agreed to close, so a hang during exit must not strand the update.
+                    try { parent.Kill(); } catch (InvalidOperationException) {} // It closed just now.
+                    if (!parent.WaitForExit(5000)) throw new IOException("Dremio is still running.");
+                }
                 closed = true;
                 phase = "waiting for Windows to release files";
                 WaitForUnlock(target, originals);
@@ -132,7 +164,10 @@ class Updater {
             foreach (string item in touched) {
                 try {
                     string current = Path.Combine(target, item);
-                    if (originals.Contains(item)) Copy(Path.Combine(backup, item), current);
+                    if (originals.Contains(item)) {
+                        // A file another program holds open was never replaced, so there is nothing to put back.
+                        if (!Same(Path.Combine(backup, item), current)) Copy(Path.Combine(backup, item), current);
+                    }
                     else File.Delete(current);
                 } catch (Exception) { keepBackup = true; }
             }

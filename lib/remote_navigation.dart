@@ -8,6 +8,12 @@ class OpenSidebarIntent extends Intent {
   const OpenSidebarIntent();
 }
 
+/// A row's "Show all" button. Up/Down between rows skip it so the remote keeps landing on posters;
+/// Menu on a poster, Tab or the mouse reach it.
+class ShelfActionNode extends FocusNode {
+  ShelfActionNode() : super(debugLabel: 'Show all');
+}
+
 /// The hero stays mounted; shelves remain lazy. Offscreen destinations are
 /// rebuilt by scrolling to their known extent before requesting remote focus.
 class RemoteBrowseList extends StatefulWidget {
@@ -69,14 +75,19 @@ class _RemoteBrowseListState extends State<RemoteBrowseList> {
 
   Future<void> move(int index, double x) async {
     moving = true;
+    final from = FocusManager.instance.primaryFocus;
     try {
       final offset = index == 0 ? 0.0 : widget.heroExtent + List.generate(index - 1, widget.rowExtent).fold<double>(0, (sum, h) => sum + h) - 90;
       await scroll.animateTo(offset.clamp(0, scroll.position.maxScrollExtent), duration: const Duration(milliseconds: 200), curve: Curves.easeOutCubic);
       if (!mounted) return;
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
+      // A page or the sidebar was opened while this was scrolling: leave focus there.
+      if (ModalRoute.of(context)?.isCurrent == false) return;
+      final now = FocusManager.instance.primaryFocus;
+      if (now != null && now != from && now is! FocusScopeNode && !rows.any(now.ancestors.contains)) return;
       final width = MediaQuery.sizeOf(context).width;
-      final targets = row(index).traversalDescendants.where((n) => n.context != null && n.traversalDescendants.isEmpty && n.rect.right > 0 && n.rect.left < width).toList();
+      final targets = row(index).traversalDescendants.where((n) => n is! ShelfActionNode && n.context != null && n.traversalDescendants.isEmpty && n.rect.right > 0 && n.rect.left < width).toList();
       if (index > 0) {
         targets.sort((a, b) => (a.rect.center.dx - x).abs().compareTo((b.rect.center.dx - x).abs()));
       }
@@ -258,7 +269,7 @@ class _RemoteDetailListState extends State<RemoteDetailList> {
 
   List<FocusNode> targets(FocusNode parent) {
     final width = MediaQuery.sizeOf(context).width;
-    return parent.traversalDescendants.where((n) => n.context != null && n.traversalDescendants.isEmpty && n.rect.right > 0 && n.rect.left < width).toList();
+    return parent.traversalDescendants.where((n) => n is! ShelfActionNode && n.context != null && n.traversalDescendants.isEmpty && n.rect.right > 0 && n.rect.left < width).toList();
   }
 
   KeyEventResult step(FocusNode node, KeyEvent event) {
@@ -302,7 +313,7 @@ class _RemoteDetailListState extends State<RemoteDetailList> {
     try {
       final offset = toHero ? 0.0 : scroll.offset + target.rect.top - 128;
       await scroll.animateTo(offset.clamp(0, scroll.position.maxScrollExtent), duration: const Duration(milliseconds: 200), curve: Curves.easeOutCubic);
-      if (mounted && target.context != null) target.requestFocus();
+      if (mounted && target.context != null && ModalRoute.of(context)?.isCurrent != false) target.requestFocus();
     } finally {
       moving = false;
     }

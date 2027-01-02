@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'browse.dart';
 import 'catalog.dart';
 import 'letterboxd.dart';
+import 'main.dart';
 import 'net.dart';
 import 'orbit.dart';
 import 'routes.dart';
@@ -32,6 +33,15 @@ class _DetailPageState extends State<DetailPage> {
   bool loading = true, failed = false;
   int? season;
   bool get series => str(meta, 'type') == 'series';
+
+  /// Whether the header, with its Back button, has started to scroll away.
+  final scrolled = ValueNotifier(false);
+
+  @override
+  void dispose() {
+    scrolled.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -152,9 +162,12 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _playVideo(String video) async {
+    final store = Store.instance;
+    // A finish left over from playing this film elsewhere must not prompt after a later, partial watch.
+    if (store.getString('lb:finished') == video) store.setString('lb:finished', '');
+    final played = 'played:${str(meta, "id")}', before = store.getInt(played);
     await play(context, meta, video);
     if (!mounted) return;
-    final store = Store.instance;
     if (store.getString('lb:finished') == video) {
       store.setString('lb:finished', '');
       await promptLog(context, meta);
@@ -163,7 +176,8 @@ class _DetailPageState extends State<DetailPage> {
     // Next Episode can move on inside the player, so land on wherever playback ended up.
     final latest = store.getString('video:${str(meta, "id")}', video);
     setState(() {
-      if (episodeView || (series && latest != video)) resumeVideo = latest;
+      // Unchanged means nothing started playing, so stay on the page as it was.
+      if (store.getInt(played) != before && (episodeView || (series && latest != video))) resumeVideo = latest;
     });
   }
 
@@ -172,7 +186,29 @@ class _DetailPageState extends State<DetailPage> {
     final saved = Store.instance.saved(meta);
     final watching = progress;
     return Screen(
-      child: RemoteDetailList(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          NotificationListener<ScrollUpdateNotification>(
+            onNotification: (n) {
+              if (desktop && n.depth == 0 && n.metrics.axis == Axis.vertical) scrolled.value = n.metrics.pixels > 0;
+              return false;
+            },
+            child: _content(context, saved, watching),
+          ),
+          // The header's Back scrolls away with the artwork; this one takes its place down by the episodes.
+          ValueListenableBuilder<bool>(
+            valueListenable: scrolled,
+            builder: (context, away, _) => away
+                ? Positioned(left: gutter(context), top: 32, child: const ExcludeFocus(child: PageBack(key: ValueKey('detail-back-pinned'))))
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context, bool saved, WatchProgress watching) => RemoteDetailList(
         hero: HeroFrame(
           meta: episodeView ? watching.heroFor(meta) : meta,
           details: true,
@@ -180,13 +216,17 @@ class _DetailPageState extends State<DetailPage> {
             Positioned(
               left: gutter(context),
               top: 32,
-              child: Pill(
-                key: const ValueKey('detail-back'),
-                focusOnly: true,
-                icon: Icons.arrow_back_rounded,
-                tooltip: 'Back',
-                height: 44,
-                onTap: () => Navigator.of(context).pop(),
+              child: ValueListenableBuilder<bool>(
+                valueListenable: scrolled,
+                builder: (_, away, child) => Opacity(opacity: away ? 0 : 1, child: child),
+                child: Pill(
+                  key: const ValueKey('detail-back'),
+                  focusOnly: true,
+                  icon: Icons.arrow_back_rounded,
+                  tooltip: 'Back',
+                  height: 44,
+                  onTap: () => leavePage(context),
+                ),
               ),
             ),
           ],
@@ -206,7 +246,7 @@ class _DetailPageState extends State<DetailPage> {
                 } else if (!series) {
                   _playVideo(str(meta, 'id'));
                 } else {
-                  final first = _firstEpisode();
+                  final first = watching.positionMs > 0 ? watching.videoId : _firstEpisode();
                   if (first != null) _playVideo(first);
                 }
               },
@@ -258,17 +298,22 @@ class _DetailPageState extends State<DetailPage> {
               Shelf(
                 title: 'More Like This',
                 items: more,
+                more: () => Catalog.instance.similar(meta, null),
                 filter: false,
                 wheel: true,
-                onOpen: (m) => openDetail(context, m),
+                onReturn: () {
+                  if (mounted) setState(() {});
+                },
+                onOpen: (m) async {
+                  await openDetail(context, m);
+                  if (mounted) setState(() {});
+                },
               ),
             ],
             const SizedBox(height: 60),
           ],
         ),
-      ),
-    );
-  }
+      );
 
   List<Widget> _episodes(BuildContext context) {
     final pad = EdgeInsets.symmetric(horizontal: gutter(context));

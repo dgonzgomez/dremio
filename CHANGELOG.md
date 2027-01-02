@@ -1,5 +1,22 @@
 # What’s new
 
+### 7.0.3
+
+- Show all: every row has a button that opens the whole list as a full-page grid. Back returns you to the same spot. On a TV remote, press Menu on a poster to reach it.
+- Windows updates use a small updater program instead of a PowerShell script. Dremio shows each step, stays open until the new version is checked, retries a dropped download, and puts the old version back if the new one won't start. Updating to 7.0.3 still uses your current version's updater; if it fails, download the ZIP once.
+- The mouse pointer stays visible while subtitles, sources, volume and other player menus are open.
+- Back and Escape close the open menu first, and Search and Settings no longer open a second copy of themselves.
+- Search and Settings have a Back button on the page, and a title's Back button stays on screen as you scroll, so you never need to open the sidebar to go back.
+- Resume on a series page continues your episode. It used to start season 1, episode 1 unless you came from Continue Watching.
+- Player buttons respond right away. Two quick clicks no longer switch to full screen, and closing a menu with the mouse gives Space and the other shortcuts back to the video.
+- Double-clicking opens or closes one screen, not two. Coming back keeps your place in rows, and Continue Watching, My List and Orbit show what changed while you were away.
+- A row's left arrow is no longer hidden under the sidebar, and the sidebar keeps opening on hover after you pick the page you're on.
+- On a TV remote, Left reaches the sidebar from every page, and long subtitle and source lists open on the one in use.
+- Dremio won't close to install an update while you're watching something.
+- Auto-sync for online subtitles, when the video has its own text captions in the same language to compare against, plus manual timing controls.
+- A lighter glass highlight on posters, episodes and the sidebar.
+- Search on computers uses your keyboard, with results below the text field. The on-screen keyboard is now only on TVs.
+
 ### 7.0.2
 
 - The Add-ons page now accepts links copied from Stremio Web. Paste the full install link in Settings and Dremio pulls out the configured manifest for you.

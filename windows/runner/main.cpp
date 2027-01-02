@@ -46,6 +46,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         swallow_enter_up = true;
         continue;
       }
+      if (swallow_enter_up && msg.message == WM_KEYDOWN) {
+        // Alt was let go first and Enter is still held: not a new press.
+        if (repeat) continue;
+        swallow_enter_up = false;
+      }
       if (swallow_enter_up &&
           (msg.message == WM_SYSKEYUP || msg.message == WM_KEYUP)) {
         swallow_enter_up = false;

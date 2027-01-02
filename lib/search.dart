@@ -11,6 +11,7 @@ import 'net.dart';
 import 'remote_navigation.dart';
 import 'routes.dart';
 import 'store.dart';
+import 'show_all.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -255,7 +256,8 @@ class _SearchPageState extends State<SearchPage> {
     if (found.isEmpty) {
       found.addAll(Catalog.instance.all().where((m) => str(m, 'name').toLowerCase().contains(key)));
     }
-    cache[key] = found;
+    // Don't remember a search that failed because the connection was down.
+    if (parts.any((p) => p.isNotEmpty)) cache[key] = found;
     if (!mounted || mine != serial) return;
     setState(() {
       results = found;
@@ -293,16 +295,19 @@ class _SearchPageState extends State<SearchPage> {
       final r = row.clamp(0, rows.length - 1), c = col.clamp(0, rows[r].length - 1);
       keyNode(r, c).requestFocus();
     });
+    // An idle TV draws no frames on its own, so the callback above would wait for the next key press.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   List<FocusNode> _resultNodes() =>
       resultsScope.traversalDescendants.where((n) => n.context != null && n.canRequestFocus && !n.skipTraversal && n.traversalDescendants.isEmpty).toList();
 
   void _focusResults() {
-    final nodes = _resultNodes()..sort((a, b) => a.rect.top != b.rect.top ? a.rect.top.compareTo(b.rect.top) : a.rect.left.compareTo(b.rect.left));
+    final nodes = _resultNodes().where((n) => n is! ShelfActionNode).toList()..sort((a, b) => a.rect.top != b.rect.top ? a.rect.top.compareTo(b.rect.top) : a.rect.left.compareTo(b.rect.left));
     // Land on the top result's Play button rather than the filter chips when there is one.
     final target = nodes.contains(topPlay) ? topPlay : nodes.firstOrNull;
     target?.requestFocus();
+    if (target == topPlay && resultsScroll.hasClients) resultsScroll.jumpTo(0);
   }
 
   KeyEventResult _keyKey(int r, int c, KeyEvent e) {
@@ -331,7 +336,8 @@ class _SearchPageState extends State<SearchPage> {
       } else {
         row = r;
         col = c;
-        Actions.maybeInvoke(context, const OpenSidebarIntent());
+        // The page's own context sits above Screen, which owns this action.
+        Actions.maybeInvoke(keyNode(r, c).context ?? context, const OpenSidebarIntent());
       }
       return KeyEventResult.handled;
     }
@@ -354,6 +360,10 @@ class _SearchPageState extends State<SearchPage> {
     }
     if (k == LogicalKeyboardKey.backspace) {
       _type('delete');
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.space) {
+      _type(' ');
       return KeyEventResult.handled;
     }
     // A phone remote app or Bluetooth keyboard can type straight in.
@@ -401,7 +411,7 @@ class _SearchPageState extends State<SearchPage> {
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.arrowLeft) {
-      Actions.maybeInvoke(context, const OpenSidebarIntent());
+      Actions.maybeInvoke(suggestionFocus[i].context ?? context, const OpenSidebarIntent());
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -416,6 +426,12 @@ class _SearchPageState extends State<SearchPage> {
     if (primary == null) return KeyEventResult.ignored;
     final here = primary.rect, nodes = _resultNodes().where((n) => n != primary).toList();
     bool sameRow(Rect r) => r.bottom > here.top + 4 && r.top < here.bottom - 4;
+    if (k == LogicalKeyboardKey.contextMenu) {
+      // Menu on a poster goes to its row's "Show all", as on the browse pages.
+      final above = nodes.where((n) => n is ShelfActionNode && n.rect.bottom <= here.top + 4).toList()..sort((a, b) => b.rect.bottom.compareTo(a.rect.bottom));
+      if (e is KeyDownEvent && primary is! ShelfActionNode && primary != topPlay) above.firstOrNull?.requestFocus();
+      return KeyEventResult.handled;
+    }
     if (k == LogicalKeyboardKey.arrowLeft) {
       if (nodes.any((n) => n.rect.right <= here.left + 4 && sameRow(n.rect))) return KeyEventResult.ignored;
       _focusKey();
@@ -426,7 +442,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.arrowDown) {
       final down = k == LogicalKeyboardKey.arrowDown;
-      final next = nodes.where((n) => down ? n.rect.top >= here.bottom - 4 : n.rect.bottom <= here.top + 4).toList();
+      final next = nodes.where((n) => n is! ShelfActionNode).where((n) => down ? n.rect.top >= here.bottom - 4 : n.rect.bottom <= here.top + 4).toList();
       if (next.isEmpty) {
         if (!tv && !down) _focusKey();
         return KeyEventResult.handled;
@@ -475,7 +491,23 @@ class _SearchPageState extends State<SearchPage> {
         onBack: tucked ? _focusKey : null,
         child: Padding(
           padding: EdgeInsets.fromLTRB(railWidth + 16, wide ? 40 : 22, 0, 0),
-          child: Column(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const PageBack(),
+                  // The text field folds away over the results, so give the mouse a way back to it.
+                  if (tucked) ...[
+                    const SizedBox(height: 10),
+                    Pill(icon: Icons.search, tooltip: 'Edit search', height: 44, onTap: _focusKey),
+                  ],
+                ],
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               AnimatedSize(
@@ -524,6 +556,9 @@ class _SearchPageState extends State<SearchPage> {
                 ),
               ),
               resultsPane,
+            ],
+          ),
+              ),
             ],
           ),
         ),
@@ -631,7 +666,8 @@ class _SearchPageState extends State<SearchPage> {
                     hintText: 'Movies and series',
                     hintStyle: text(17, color: const Color(0xff5f7464)),
                   ),
-                  onSubmitted: (_) => _focusResults(),
+                  // Submitting drops focus; with no results yet, keep typing.
+                  onSubmitted: (_) => _resultNodes().isEmpty ? fieldFocus.requestFocus() : _focusResults(),
                 )
               : Row(
                   children: [
@@ -709,8 +745,8 @@ class _SearchPageState extends State<SearchPage> {
             Text('No results for “$q”.', style: text(15, color: muted))
           else ...[
             _TopResult(meta: top, playFocus: topPlay, onPlay: () => _play(top), onInfo: () => _open(top)),
-            if (series.isNotEmpty) _ResultRow(title: 'Series', items: series, onOpen: _open),
-            if (movies.isNotEmpty) _ResultRow(title: 'Movies', items: movies, onOpen: _open),
+            if (series.isNotEmpty) _ResultRow(title: 'Series', items: series, onOpen: _open, onPick: () => _remember(query)),
+            if (movies.isNotEmpty) _ResultRow(title: 'Movies', items: movies, onOpen: _open, onPick: () => _remember(query)),
           ],
         ],
       ),
@@ -723,12 +759,11 @@ class _SearchPageState extends State<SearchPage> {
     final trending = catalog
         .playable(Catalog.mix(catalog.catalog('movie/x-trending'), catalog.catalog('series/x-trending')))
         .where((m) => posterOf(m).isNotEmpty)
-        .take(20)
         .toList();
     final opened = [
       for (final k in store.keys().where((k) => k.startsWith('opened:')).toList()..sort((a, b) => store.getInt(b).compareTo(store.getInt(a))))
         ?store.recalled(k.substring(7)),
-    ].take(20).toList();
+    ];
     return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: 48, right: 24),
       clipBehavior: Clip.none,
@@ -945,7 +980,8 @@ class _TopResult extends StatelessWidget {
 
 /// A titled row of posters. Arrow keys move along it; the page's handler takes over at its ends.
 class _ResultRow extends StatelessWidget {
-  const _ResultRow({required this.title, required this.items, required this.onOpen});
+  const _ResultRow({required this.title, required this.items, required this.onOpen, this.onPick});
+  final VoidCallback? onPick;
   final String title;
   final List<Meta> items;
   final void Function(Meta) onOpen;
@@ -956,7 +992,7 @@ class _ResultRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: text(16, weight: FontWeight.w500)),
+        ShelfHeading(title: title, items: items, compact: true, onPick: onPick),
         SizedBox(
           height: width * 1.48 + 46,
           child: ListView.separated(

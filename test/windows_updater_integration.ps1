@@ -79,7 +79,12 @@ public static class FailedDremio { public static void Main() { Environment.Exit(
   $parent = Start-TestApp $target
   if ($mode -eq 'dart') {
     try {
-      & dart test/windows_handoff.dart (Join-Path $target 'DremioUpdater.exe') $zip $version $parent.Id
+      # Exercise the exact archive sent to users. A stale file proves installation actually ran.
+      $package = (Resolve-Path -LiteralPath 'Dremio-windows-x64.zip').Path
+      $asset = 'data/flutter_assets/assets/dremio-mark.svg'
+      $expectedHash = (Get-FileHash -LiteralPath (Join-Path $Bundle $asset)).Hash
+      [IO.File]::WriteAllText((Join-Path $target $asset), 'old asset')
+      & dart test/windows_handoff.dart (Join-Path $target 'DremioUpdater.exe') $package $version $parent.Id
       if ($LASTEXITCODE -ne 0) { throw 'The Settings handoff failed.' }
       Assert (-not $parent.HasExited) 'Dremio must remain open until it exits itself.'
       $parent.Kill(); $parent.WaitForExit(5000) | Out-Null
@@ -89,7 +94,7 @@ public static class FailedDremio { public static void Main() { Environment.Exit(
         $opened = @(Get-Process -Name Dremio -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $target 'Dremio.exe') -and $_.MainWindowHandle -ne [IntPtr]::Zero }).Count -gt 0
       } until ($opened -or [DateTime]::UtcNow -ge $deadline)
       Assert $opened 'Dremio did not reopen after the Settings handoff.'
-      Assert (([IO.File]::ReadAllText((Join-Path $target 'update-marker.txt'))) -eq 'new') 'Settings did not install the new files.'
+      Assert ((Get-FileHash -LiteralPath (Join-Path $target $asset)).Hash -eq $expectedHash) 'Settings did not install the packaged files.'
       Write-Output 'Settings handoff installs and reopens Dremio.'
     } finally { Stop-TestApp $target }
     return
@@ -183,6 +188,57 @@ function Run-LegacyUpgrade {
     Remove-Item -LiteralPath $case -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
+function Run-PublishedUpgrade {
+  # People on 7.0.2 update with the PowerShell helper that shipped in it, not with this release's helper.
+  $oldDart = (& git show 'v7.0.2:lib/update.dart') -join "`n"
+  if ($LASTEXITCODE -ne 0 -or $oldDart -notmatch "(?s)const _windowsScript = r'''(.*?)'''") {
+    throw 'Could not read the updater from the published 7.0.2 tag.'
+  }
+  $oldScript = $Matches[1]
+  $case = Join-Path $root 'from 7.0.2'
+  $target = Join-Path $case 'installed app'
+  $job = Join-Path $case 'job'
+  [IO.Directory]::CreateDirectory($target) | Out-Null
+  [IO.Directory]::CreateDirectory($job) | Out-Null
+  Get-ChildItem -LiteralPath $Bundle -Force | Copy-Item -Destination $target -Recurse -Force
+  $asset = 'data/flutter_assets/assets/dremio-mark.svg'
+  $expectedHash = (Get-FileHash -LiteralPath (Join-Path $Bundle $asset)).Hash
+  [IO.File]::WriteAllText((Join-Path $target $asset), 'old asset')
+  # 7.0.2 has no standalone updater, so this also proves the new one gets installed.
+  [IO.File]::Delete((Join-Path $target 'DremioUpdater.exe'))
+  $zip = Join-Path $case 'Dremio-windows-x64.zip'
+  [IO.File]::Copy((Resolve-Path -LiteralPath 'Dremio-windows-x64.zip').Path, $zip)
+  $helperScript = Join-Path $job 'update.ps1'
+  [IO.File]::WriteAllText($helperScript, $oldScript, $utf8)
+  $failure = Join-Path $job 'error.txt'
+  $parent = Start-TestApp $target
+  $helper = $null
+  try {
+    $request = Join-Path $job 'request.json'
+    $fields = @{
+      ParentPid = $parent.Id; Zip = $zip; Target = $target; Exe = (Join-Path $target 'Dremio.exe'); Version = $version
+      Log = (Join-Path $job 'failure.log'); Ready = (Join-Path $job 'ready'); Commit = (Join-Path $job 'commit')
+      Abort = (Join-Path $job 'abort'); Error = $failure; Silent = $true
+    }
+    [IO.File]::WriteAllText($request, ($fields | ConvertTo-Json), $utf8)
+    $command = "& '" + $helperScript.Replace("'", "''") + "' -Request '" + $request.Replace("'", "''") + "'"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $helper = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) -PassThru -WindowStyle Hidden
+    Wait-For $fields.Ready $helper
+    [IO.File]::WriteAllText($fields.Commit, 'install')
+    $parent.Kill(); $parent.WaitForExit(5000) | Out-Null
+    Assert ($helper.WaitForExit(120000)) 'The 7.0.2 updater did not finish.'
+    if (Test-Path -LiteralPath $failure) { throw "The 7.0.2 updater failed: $([IO.File]::ReadAllText($failure))" }
+    Assert ((Get-FileHash -LiteralPath (Join-Path $target $asset)).Hash -eq $expectedHash) 'The 7.0.2 updater did not install the new files.'
+    Assert (Test-Path -LiteralPath (Join-Path $target 'DremioUpdater.exe')) 'The new updater was not installed.'
+    Assert (@(Get-Process -Name Dremio -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $target 'Dremio.exe') }).Count -gt 0) 'The 7.0.2 updater did not reopen Dremio.'
+    Write-Output 'Published 7.0.2 updater installs and opens the new release.'
+  } finally {
+    if (-not $parent.HasExited) { $parent.Kill(); $parent.WaitForExit(5000) | Out-Null }
+    if ($null -ne $helper -and -not $helper.HasExited) { $helper.Kill(); $helper.WaitForExit(5000) | Out-Null }
+    Stop-TestApp $target
+  }
+}
 try {
   Run-Case 'Broken ZIP keeps app open' 'bad-zip'
   Run-Case 'Version mismatch keeps app open' 'wrong-version'
@@ -191,4 +247,5 @@ try {
   Run-Case 'Failed launch restores previous version' 'launch-failure'
   Run-Case 'Settings handoff' 'dart'
   Run-LegacyUpgrade
+  Run-PublishedUpgrade
 } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

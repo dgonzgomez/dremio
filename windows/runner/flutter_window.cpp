@@ -34,7 +34,9 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    // main.dart may already have shown (and maximized) the window. Showing it
+    // again with SW_SHOWNORMAL would undo that.
+    if (!::IsWindowVisible(GetHandle())) this->Show();
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -81,7 +83,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_SYSCOMMAND:
       // Alt+Enter is the app's full-screen toggle; without this Windows looks
       // for a matching menu item, finds none and plays the error sound.
-      if ((wparam & 0xFFF0) == SC_KEYMENU && lparam == VK_RETURN) {
+      // A lone Alt (or F10) would move the keyboard to the title-bar menu.
+      if ((wparam & 0xFFF0) == SC_KEYMENU && (lparam == VK_RETURN || lparam == 0)) {
         return 0;
       }
       break;

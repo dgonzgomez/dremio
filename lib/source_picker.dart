@@ -57,7 +57,7 @@ class _SourcePanelState extends State<SourcePanel> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final start = widget.current >= 0 && widget.current < widget.choices.length ? widget.current : 0;
-      row(start).requestFocus();
+      _show(row(start));
     });
   }
 
@@ -159,7 +159,10 @@ class _SourcePanelState extends State<SourcePanel> {
                       children: [
                         const SizedBox(width: 6),
                         for (final q in filters) ...[
-                          _FilterChip(label: q, on: q == filter, focusNode: chip(q), onTap: () => setState(() => filter = q)),
+                          _FilterChip(label: q, on: q == filter, focusNode: chip(q), onTap: () {
+                            chip(q).requestFocus();
+                            setState(() => filter = q);
+                          }),
                           const SizedBox(width: 8),
                         ],
                       ],
@@ -168,24 +171,28 @@ class _SourcePanelState extends State<SourcePanel> {
                   const SizedBox(height: 8),
                   Expanded(
                     // Clipped so rows don't scroll over the filters; the inset leaves room for a focused row to grow.
-                    child: ListView(
+                    // At most 20 rows, all built (not a lazy list), so the source in use can take focus wherever it is.
+                    child: SingleChildScrollView(
                       controller: list,
                       padding: const EdgeInsets.fromLTRB(6, 6, 8, 26),
-                      children: [
-                        for (final i in shown)
-                          SourceRow(
-                            key: ValueKey('source-$i'),
-                            choice: widget.choices[i],
-                            focusNode: row(i),
-                            tag: i == widget.current
-                                ? widget.status
-                                : i == 0
-                                ? 'Best match'
-                                : null,
-                            current: i == widget.current,
-                            onTap: () => widget.onPick(i),
-                          ),
-                      ],
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final i in shown)
+                            SourceRow(
+                              key: ValueKey('source-$i'),
+                              choice: widget.choices[i],
+                              focusNode: row(i),
+                              tag: i == widget.current
+                                  ? widget.status
+                                  : i == 0
+                                  ? 'Best match'
+                                  : null,
+                              current: i == widget.current,
+                              onTap: () => widget.onPick(i),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ],

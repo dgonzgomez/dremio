@@ -212,7 +212,9 @@ class _DremioAppState extends State<DremioApp> {
         theme: dremioTheme(),
         navigatorKey: navigatorKey,
         shortcuts: {
-          ...WidgetsApp.defaultShortcuts,
+          // Drop the built-in Escape binding on computers: it matches first and does nothing on a full page.
+          for (final e in WidgetsApp.defaultShortcuts.entries)
+            if (!desktop || e.value is! DismissIntent) e.key: e.value,
           // Android turns the remote's Back into a route pop on key-up, so a key-down shortcut there would pop twice.
           if (desktop) ...{
             const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): const _BackIntent(),
@@ -252,5 +254,6 @@ Route<T> fade<T>(Widget page, {String? name}) => PageRouteBuilder<T>(
   // A full-page fade is costly on a TV's GPU, so keep it brief there.
   transitionDuration: Duration(milliseconds: desktop ? 220 : 130),
   reverseTransitionDuration: Duration(milliseconds: desktop ? 180 : 110),
-  transitionsBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: child),
+  // A double-click must not also press whatever the next or previous screen has under the pointer.
+  transitionsBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: AbsorbPointer(absorbing: !animation.isCompleted, child: child)),
 );

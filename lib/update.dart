@@ -103,34 +103,11 @@ Future<File> download(Uri url, void Function(double progress) onProgress) async 
   final dir = Directory('${(await getTemporaryDirectory()).path}/updates');
   await dir.create(recursive: true);
   final file = File('${dir.path}/${Platform.isAndroid ? 'dremio.apk' : _assetName}');
-  if (await file.exists()) await file.delete();
-  final client = HttpClient();
-  try {
-    final request = await client.getUrl(url);
-    request.headers.set('User-Agent', userAgent);
-    final response = await request.close();
-    if (response.statusCode != 200) throw HttpException('HTTP ${response.statusCode}');
-    final total = response.contentLength;
-    var received = 0;
-    final sink = file.openWrite();
-    await for (final chunk in response) {
-      sink.add(chunk);
-      received += chunk.length;
-      if (total > 0) onProgress(received / total);
-    }
-    await sink.close();
-    if (total > 0 && received != total) {
-      await file.delete();
-      throw const UpdateError('The download was cut short. Try again.');
-    }
-    return file;
-  } finally {
-    client.close();
-  }
+  return downloadUpdate(url, file, onProgress);
 }
 
 /// Hands the download to the platform. Returns a message to show, or null when the app is about to restart.
-Future<String?> install(File file, String version, {void Function(String)? onStatus}) async {
+Future<String?> install(File file, String version, {void Function(String)? onStatus, bool Function()? canRestart}) async {
   if (Platform.isAndroid) {
     final bool started;
     try {
@@ -156,6 +133,7 @@ Future<String?> install(File file, String version, {void Function(String)? onSta
       version: version,
       parentPid: pid,
       status: onStatus ?? (_) {},
+      canRestart: canRestart,
     );
     exit(0);
   }

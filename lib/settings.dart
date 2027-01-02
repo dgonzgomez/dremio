@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -55,8 +56,23 @@ class _SettingsPageState extends State<SettingsPage> {
   SettingsSection? section;
   bool holdSection = false;
 
+  /// Swallows the second half of a double-click, which would land on whatever just moved under the pointer.
+  bool settling = false;
+  Timer? _settle;
+  void _ignoreSecondClick() {
+    // Key presses act on the focused control, so they need no pause.
+    if (HardwareKeyboard.instance.logicalKeysPressed.isNotEmpty) return;
+    _settle?.cancel();
+    settling = true;
+    _settle = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) setState(() => settling = false);
+    });
+  }
+
   final lb = Letterboxd.instance;
   final lbName = TextEditingController();
+  final lbFocus = FocusNode(debugLabel: 'Letterboxd username');
+  final lbButtonFocus = FocusNode(debugLabel: 'Open Letterboxd field');
 
   /// 'me' while linking your account, 'friend' while adding one.
   String? lbEditing;
@@ -67,6 +83,15 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_reveal);
+    _shown = this;
+    if (_status.isNotEmpty) {
+      // An update started from an earlier visit: show where it is, or how it ended.
+      updating = _installing;
+      available = _release;
+      progress = _progress;
+      updateStatus = _status;
+      if (!_installing) _status = '';
+    }
     // With nothing connected there's nothing to watch yet, so Settings opens where you add an add-on.
     if (!store.hasSource) section = SettingsSection.addons;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -86,6 +111,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _settle?.cancel();
+    if (_shown == this) _shown = null;
     FocusManager.instance.removeListener(_reveal);
     link.dispose();
     addonFocus.dispose();
@@ -95,6 +122,8 @@ class _SettingsPageState extends State<SettingsPage> {
       n.dispose();
     }
     lbName.dispose();
+    lbFocus.dispose();
+    lbButtonFocus.dispose();
     super.dispose();
   }
 
@@ -109,7 +138,15 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ---------------------------------------------------------------- navigation
 
+  /// Moves focus once the page has rebuilt, unless the user has gone to another category, the sidebar or another screen.
+  void _focusWhenReady(FocusNode node, SettingsSection home) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted || section != home || node.context?.mounted != true || ModalRoute.of(context)?.isCurrent != true) return;
+    final now = FocusManager.instance.primaryFocus;
+    if (now == null || now is FocusScopeNode || contentScope.hasFocus || categoryFocus[home]!.hasFocus) node.requestFocus();
+  });
+
   void open(SettingsSection s) {
+    _ignoreSecondClick();
     setState(() => section = s);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) categoryFocus[s]!.requestFocus();
@@ -132,6 +169,8 @@ class _SettingsPageState extends State<SettingsPage> {
   /// tile or the category list it opens the sidebar.
   KeyEventResult _keys(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final up = event.logicalKey == LogicalKeyboardKey.arrowUp;
+    if (up || event.logicalKey == LogicalKeyboardKey.arrowDown) return _vertical(up);
     if (event.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
     final from = FocusManager.instance.primaryFocus;
     if (addonFocus.hasFocus || from?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return KeyEventResult.ignored;
@@ -150,6 +189,24 @@ class _SettingsPageState extends State<SettingsPage> {
     final inCategories = categoryFocus.values.any((n) => n.hasPrimaryFocus);
     if (!inCategories && from.focusInDirection(TraversalDirection.left)) return KeyEventResult.handled;
     Actions.maybeInvoke(at, const OpenSidebarIntent());
+    return KeyEventResult.handled;
+  }
+
+  /// Up/Down stay inside the cards. Past the last one, directional focus would land on a category and switch the page.
+  KeyEventResult _vertical(bool up) {
+    final from = FocusManager.instance.primaryFocus;
+    if (from == null || !contentScope.hasFocus) return KeyEventResult.ignored;
+    // On a computer, Up/Down move the caret in a text field.
+    final typing = from.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (typing && Theme.of(context).platform != TargetPlatform.android) return KeyEventResult.ignored;
+    final at = from.rect;
+    double gap(FocusNode n) => up ? at.top - n.rect.bottom : n.rect.top - at.bottom;
+    double aside(FocusNode n) => (n.rect.center.dx - at.center.dx).abs();
+    final options = contentScope.traversalDescendants.where((n) => n != from && n.context != null && n.traversalDescendants.isEmpty && gap(n) > -4).toList()
+      ..sort((a, b) => gap(a).compareTo(gap(b)));
+    if (options.isEmpty) return KeyEventResult.handled;
+    final row = options.where((n) => gap(n) - gap(options.first) < 10).toList()..sort((a, b) => aside(a).compareTo(aside(b)));
+    row.first.requestFocus();
     return KeyEventResult.handled;
   }
 
@@ -197,9 +254,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (checking) return;
     addonFocus.unfocus();
     setState(() => addonEditing = false);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && addButtonFocus.context != null) addButtonFocus.requestFocus();
-    });
+    _focusWhenReady(addButtonFocus, SettingsSection.addons);
   }
 
   KeyEventResult _addonKeys(FocusNode _, KeyEvent event) {
@@ -251,15 +306,14 @@ class _SettingsPageState extends State<SettingsPage> {
         feedback = '${addon.source.name} ${replacing ? 'updated' : 'added'}.';
         link.clear();
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) addButtonFocus.requestFocus();
-      });
+      _focusWhenReady(addButtonFocus, SettingsSection.addons);
     } catch (error) {
       if (mounted) {
         setState(() {
           checking = false;
           feedback = error is AddonError ? error.message : 'Couldn’t connect. Check the link and try again.';
         });
+        _focusWhenReady(addonFocus, SettingsSection.addons);
       }
     }
   }
@@ -319,7 +373,10 @@ class _SettingsPageState extends State<SettingsPage> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              if (!isDefault) Pill(label: 'Make default', icon: Icons.star_outline_rounded, height: 34, onTap: () => setState(() => store.defaultSource = source.id)),
+              if (!isDefault) Pill(label: 'Make default', icon: Icons.star_outline_rounded, height: 34, onTap: () {
+                _ignoreSecondClick();
+                setState(() => store.defaultSource = source.id);
+              }),
               if (isDefault) Pill(label: 'Replace link', tooltip: 'Replace ${source.name} link', height: 34, onTap: editAddon),
               Pill(
                 label: 'Remove',
@@ -425,17 +482,22 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ---------------------------------------------------------------- Letterboxd
 
-  void lbEdit(String? mode) => setState(() {
-    lbEditing = mode;
-    lbFeedback = '';
-    lbName.clear();
-  });
+  void lbEdit(String? mode) {
+    setState(() {
+      lbEditing = mode;
+      lbFeedback = '';
+      lbName.clear();
+    });
+    _focusWhenReady(mode == null ? lbButtonFocus : lbFocus, SettingsSection.letterboxd);
+  }
 
   Future<void> lbSubmit() async {
+    if (lbBusy) return;
     var name = lbName.text.trim().replaceFirst(RegExp(r'^https?://(www\.)?letterboxd\.com/'), '').replaceFirst('@', '');
     name = name.split('/').first;
     if (!Letterboxd.validUsername(name)) {
       setState(() => lbFeedback = 'That isn’t a Letterboxd username.');
+      _focusWhenReady(lbFocus, SettingsSection.letterboxd);
       return;
     }
     setState(() {
@@ -453,6 +515,7 @@ class _SettingsPageState extends State<SettingsPage> {
           lbBusy = false;
           lbFeedback = e is LetterboxdMissing ? 'No public Letterboxd profile called $name.' : 'Couldn’t reach Letterboxd.';
         });
+        _focusWhenReady(lbFocus, SettingsSection.letterboxd);
       }
     }
   }
@@ -506,6 +569,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 alignment: Alignment.centerLeft,
                 child: TextField(
                   controller: lbName,
+                  focusNode: lbFocus,
                   autofocus: true,
                   autocorrect: false,
                   cursorColor: green,
@@ -522,7 +586,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 children: [
                   Pill(label: lbEditing == 'me' ? 'Link' : 'Add', primary: true, height: 36, onTap: lbBusy ? () {} : lbSubmit),
                   const SizedBox(width: 8),
-                  Pill(label: 'Cancel', height: 36, onTap: () => lbEdit(null)),
+                  Pill(label: 'Cancel', height: 36, onTap: lbBusy ? () {} : () => lbEdit(null)),
                 ],
               ),
             ] else
@@ -531,9 +595,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 runSpacing: 8,
                 children: [
                   if (me == null)
-                    Pill(label: 'Link account', primary: true, height: 36, onTap: () => lbEdit('me'))
+                    Pill(label: 'Link account', focusNode: lbButtonFocus, primary: true, height: 36, onTap: () => lbEdit('me'))
                   else ...[
-                    Pill(label: 'Add friend', height: 36, onTap: () => lbEdit('friend')),
+                    Pill(label: 'Add friend', focusNode: lbButtonFocus, height: 36, onTap: () => lbEdit('friend')),
                     Pill(label: 'Import who I follow', height: 36, onTap: lbBusy ? () {} : lbImport),
                     Pill(
                       label: 'Unlink',
@@ -614,34 +678,61 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> applyUpdate(Release release) async {
-    setState(() {
-      updating = true;
-      progress = 0;
-      updateStatus = 'Downloading ${release.version}…';
+  // Settings can be closed and opened again during a download.
+  static bool _installing = false;
+  static Release? _release;
+  static double? _progress;
+  static String _status = '';
+  static _SettingsPageState? _shown;
+
+  /// A download that finished while you were on another screen, kept for the next press of Update.
+  static (String, File)? _downloaded;
+
+  /// Installing closes Dremio, so only do it while Settings is what you're looking at, never during a film.
+  static bool _onScreen() {
+    final page = _shown;
+    return page != null && page.mounted && (ModalRoute.of(page.context)?.isCurrent ?? true);
+  }
+
+  /// Reports to whichever Settings page is open now, and keeps the state for one opened later.
+  static void _report(String status, {bool busy = true, double? progress}) {
+    _status = status;
+    _progress = progress;
+    final page = _shown;
+    if (page == null || !page.mounted) return;
+    page.setState(() {
+      page.updating = busy;
+      page.progress = progress;
+      page.updateStatus = status;
     });
+  }
+
+  Future<void> applyUpdate(Release release) async {
+    if (_installing) {
+      setState(() => updateStatus = 'An update is already in progress.');
+      return;
+    }
+    _installing = true;
+    _release = release;
+    final downloading = 'Downloading ${release.version}…';
+    _report(downloading, progress: 0);
     try {
-      final file = await download(release.download!, (p) {
-        if (mounted) setState(() => progress = p);
-      });
-      if (mounted) setState(() => progress = null);
-      final message = await install(file, release.version, onStatus: (stage) {
-        if (mounted) setState(() => updateStatus = stage);
-      });
-      if (mounted) {
-        setState(() {
-          updating = false;
-          updateStatus = message ?? 'Restarting…';
-        });
+      final saved = _downloaded;
+      _downloaded = null;
+      final file = saved != null && saved.$1 == release.version && await saved.$2.exists()
+          ? saved.$2
+          : await download(release.download!, (p) => _report(downloading, progress: p));
+      if (!_onScreen()) {
+        _downloaded = (release.version, file);
+        throw const UpdateError('The update is downloaded. Choose Update to install it.');
       }
+      _report(downloading);
+      final message = await install(file, release.version, canRestart: _onScreen, onStatus: _report);
+      _report(message ?? 'Restarting…', busy: false);
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          updating = false;
-          progress = null;
-          updateStatus = e is UpdateError ? e.message : 'The update didn’t finish. Try again.';
-        });
-      }
+      _report(e is UpdateError ? e.message : 'The update didn’t finish. Try again.', busy: false);
+    } finally {
+      _installing = false;
     }
   }
 
@@ -731,6 +822,7 @@ class _SettingsPageState extends State<SettingsPage> {
             onTap: () async {
               if (await confirm('Reset your list and preferences?', 'Reset')) {
                 await store.reset();
+                lb.changes.value++;
                 currentPage.value = 'Home';
                 navigatorKey.currentState?.popUntil((r) => r.isFirst);
               }
@@ -774,7 +866,13 @@ class _SettingsPageState extends State<SettingsPage> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Settings', style: text(30, weight: FontWeight.w500, spacing: -.5)),
+        Row(
+          children: [
+            const PageBack(),
+            const SizedBox(width: 16),
+            Text('Settings', style: text(30, weight: FontWeight.w500, spacing: -.5)),
+          ],
+        ),
         const SizedBox(height: 24),
         LayoutBuilder(
           builder: (context, box) {
@@ -826,6 +924,8 @@ class _SettingsPageState extends State<SettingsPage> {
               padding: const EdgeInsets.only(top: 34),
               child: Column(
                 children: [
+                  Align(alignment: Alignment.centerLeft, child: PageBack(onTap: backToOverview)),
+                  const SizedBox(height: 12),
                   for (final s in SettingsSection.values)
                     CategoryItem(
                       icon: s.icon,
@@ -890,7 +990,6 @@ class _SettingsPageState extends State<SettingsPage> {
           if (addonEditing && !checking) return closeAddon();
           if (lbEditing != null && !lbBusy) {
             lbEdit(null);
-            categoryFocus[open]?.requestFocus();
             return;
           }
           backToOverview();
@@ -899,7 +998,7 @@ class _SettingsPageState extends State<SettingsPage> {
           canRequestFocus: false,
           skipTraversal: true,
           onKeyEvent: _keys,
-          child: open == null ? _overview() : _page(open),
+          child: AbsorbPointer(absorbing: settling, child: open == null ? _overview() : _page(open)),
         ),
     );
   }

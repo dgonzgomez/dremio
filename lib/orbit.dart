@@ -111,7 +111,7 @@ class Avatar extends StatelessWidget {
   }
 }
 
-Shelf _shelf(BuildContext context, String title, List<Meta> items, Future<void> Function(Meta) open) => Shelf(title: title, items: items.take(20).toList(), filter: false, onOpen: open);
+Shelf _shelf(BuildContext context, String title, List<Meta> items, Future<void> Function(Meta) open, VoidCallback refresh) => Shelf(title: title, items: items, filter: false, onOpen: open, onReturn: refresh);
 
 double _shelfExtent(BuildContext context) => shelfRowExtent(context, extra: true);
 
@@ -191,6 +191,29 @@ class _OrbitViewState extends State<OrbitView> {
   late Future<_OrbitData?> loading = _load();
   bool importing = false;
 
+  @override
+  void initState() {
+    super.initState();
+    lb.changes.addListener(_relinked);
+  }
+
+  @override
+  void dispose() {
+    lb.changes.removeListener(_relinked);
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void _relinked() {
+    if (!mounted) return;
+    setState(() {
+      loading = _load();
+    });
+  }
+
   /// TMDB ids of films played in Dremio, so blends don't suggest them.
   Set<String> _played() {
     final store = Store.instance;
@@ -268,13 +291,15 @@ class _OrbitViewState extends State<OrbitView> {
         final data = snapshot.data;
         if (data == null || (data.recent.isEmpty && data.blends.isEmpty)) {
           return _Message('Orbit', 'Nothing from your friends yet. Their diaries need to be public on Letterboxd.', [
-            Pill(label: 'Refresh', primary: true, autofocus: true, onTap: () => setState(() => loading = _load(fresh: true))),
+            Pill(label: 'Refresh', primary: true, autofocus: true, onTap: () => setState(() {
+              loading = _load(fresh: true);
+            })),
           ]);
         }
         final heroes = Catalog.wide(data.recent.map(_clean).toList(), const {}, 5);
         final shelves = [
-          if (data.recent.isNotEmpty) _shelf(context, 'Friends are watching', data.recent, _open),
-          for (final (b, picks) in data.blends) _shelf(context, 'Blend with ${b.friend.name}  ·  ${b.match != null ? '${b.match}% match' : '${b.shared} in common'}', picks, _open),
+          if (data.recent.isNotEmpty) _shelf(context, 'Friends are watching', data.recent, _open, _refresh),
+          for (final (b, picks) in data.blends) _shelf(context, 'Blend with ${b.friend.name}  ·  ${b.match != null ? '${b.match}% match' : '${b.shared} in common'}', picks, _open, _refresh),
         ];
         return RemoteBrowseList(
           hero: heroes.isEmpty ? _Header(title: 'Orbit', subtitle: 'What ${lb.friends.length} friends are watching') : HeroBanner(items: heroes, key: const ValueKey('hero-orbit')),
@@ -297,7 +322,31 @@ class HistoryView extends StatefulWidget {
 
 class _HistoryViewState extends State<HistoryView> {
   final lb = Letterboxd.instance;
-  late Future<List<(DiaryEntry, Meta)>> diary = lb.linked ? lb.diary(lb.user).then(lb.metas).catchError((Object _) => <(DiaryEntry, Meta)>[]) : Future.value(const []);
+  late Future<List<(DiaryEntry, Meta)>> diary = _diary();
+  Future<List<(DiaryEntry, Meta)>> _diary() => lb.linked ? lb.diary(lb.user).then(lb.metas).catchError((Object _) => <(DiaryEntry, Meta)>[]) : Future.value(const []);
+
+  @override
+  void initState() {
+    super.initState();
+    lb.changes.addListener(_relinked);
+  }
+
+  @override
+  void dispose() {
+    lb.changes.removeListener(_relinked);
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void _relinked() {
+    if (!mounted) return;
+    setState(() {
+      diary = _diary();
+    });
+  }
 
   List<Meta> _played() {
     final store = Store.instance;
@@ -325,10 +374,10 @@ class _HistoryViewState extends State<HistoryView> {
       final logged = snapshot.data ?? const [];
       final loading = snapshot.connectionState != ConnectionState.done;
       final shelves = [
-        if (played.isNotEmpty) _shelf(context, 'Played in Dremio', played, _open),
+        if (played.isNotEmpty) _shelf(context, 'Played in Dremio', played, _open, _refresh),
         if (logged.isNotEmpty)
-          _shelf(context, 'Letterboxd diary', [for (final (e, m) in logged) _note(m, '${_day(e.watched)}${e.rating != null ? '  ${stars(e.rating!)}' : ''}${e.liked ? '  ♥' : ''}')], _open),
-        if (logged.any((p) => p.$1.loved)) _shelf(context, 'Favorites', [for (final (e, m) in logged.where((p) => p.$1.loved)) _note(m, e.rating != null ? stars(e.rating!) : '♥')], _open),
+          _shelf(context, 'Letterboxd diary', [for (final (e, m) in logged) _note(m, '${_day(e.watched)}${e.rating != null ? '  ${stars(e.rating!)}' : ''}${e.liked ? '  ♥' : ''}')], _open, _refresh),
+        if (logged.any((p) => p.$1.loved)) _shelf(context, 'Favorites', [for (final (e, m) in logged.where((p) => p.$1.loved)) _note(m, e.rating != null ? stars(e.rating!) : '♥')], _open, _refresh),
       ];
       final header = _Header(
         title: me?.name ?? 'History',
