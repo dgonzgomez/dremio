@@ -41,7 +41,12 @@ Future<void> prepareWindowsUpdate({
     unawaited(process.stdout.drain<void>());
     unawaited(process.stderr.drain<void>());
     unawaited(process.stdin.close());
-    final stopped = process.exitCode;
+    int? exitCode;
+    unawaited(
+      process.exitCode.then<void>((code) {
+        exitCode = code;
+      }),
+    );
     const stages = {
       'started': 'connecting to Dremio',
       'extracting': 'unpacking the download',
@@ -50,14 +55,13 @@ Future<void> prepareWindowsUpdate({
     };
     var pending = 0;
     while (true) {
-      final code = await Future.any<int?>([
-        stopped,
-        Future<int?>.delayed(const Duration(milliseconds: 120)),
-      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      final code = exitCode;
       if (code != null) {
         final failure = marker('error.txt');
-        if (await failure.exists())
+        if (await failure.exists()) {
           throw UpdateError((await failure.readAsString()).trim());
+        }
         throw UpdateError(
           'Updater stopped while $phase (Windows exit code $code). Dremio stayed open.',
         );
@@ -96,18 +100,21 @@ Future<void> prepareWindowsUpdate({
       // A running child may still hold the helper. It cannot install without commit.
     }
     if (error is UpdateError) rethrow;
-    if (error is ProcessException)
+    if (error is ProcessException) {
       throw UpdateError(
         'Windows could not start the updater (error ${error.errorCode}). Dremio stayed open.',
       );
-    if (error is TimeoutException)
+    }
+    if (error is TimeoutException) {
       throw const UpdateError(
         'Windows did not start the updater. Dremio stayed open.',
       );
-    if (error is FileSystemException)
+    }
+    if (error is FileSystemException) {
       throw UpdateError(
         'Could not prepare update files while $phase. ${error.osError?.message ?? error.message}',
       );
+    }
     rethrow;
   }
 }
